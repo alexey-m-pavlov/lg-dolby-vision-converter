@@ -302,6 +302,7 @@ function Get-SubtitleCodecLabel {
 function Convert-OneFile {
     param([System.IO.FileInfo]$File, [string]$InputRoot)
 
+    # Читаем метаданные и выбираем основной видеопоток
     $probe = Get-MediaProbe -File $File.FullName
 
     $video = @($probe.streams | Where-Object {
@@ -310,10 +311,12 @@ function Convert-OneFile {
 
     if (-not $video) { throw 'В файле нет видеопотока.' }
 
+    # Определяем профиль Dolby Vision: из контейнера или через RPU
     $dvProfile = Get-DvProfile -Probe $probe -Video $video -File $File.FullName
 
     $audioStreams = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' })
 
+    # Отбор аудиодорожек по ID (по умолчанию все)
     if ($AudioTracks -and $AudioTracks.Count -gt 0) {
         $trackIds = @(Get-TrackIdList -Values $AudioTracks `
             -InvalidIdTemplate 'Некорректный ID аудиодорожки: {0}' `
@@ -335,6 +338,7 @@ function Convert-OneFile {
         $audioStreams = $selected
     }
 
+    # Субтитры: совместимые текстовые переносим, остальные (PGS/HDMV и др.) пропускаем
     $textSubtitleCodecs = @('subrip', 'ass', 'ssa', 'mov_text', 'webvtt')
     $allSubtitleStreams = @($probe.streams | Where-Object { $_.codec_type -eq 'subtitle' })
     $compatibleSubtitleStreams = @($allSubtitleStreams | Where-Object {
@@ -352,6 +356,7 @@ function Convert-OneFile {
         'нет'
     }
 
+    # Явный выбор субтитров по ID
     if ($SubtitleTracks -and $SubtitleTracks.Count -gt 0) {
         $subtitleTrackIds = @(Get-TrackIdList -Values $SubtitleTracks `
             -InvalidIdTemplate 'Некорректный ID субтитра: {0}' `
@@ -378,6 +383,7 @@ function Convert-OneFile {
         $subtitleStreams = $compatibleSubtitleStreams
     }
 
+    # Фильтр субтитров по языкам
     if ($SubtitleLanguages -and $SubtitleLanguages.Count -gt 0) {
         $languageFilter = @()
         foreach ($raw in $SubtitleLanguages) {
@@ -438,6 +444,7 @@ function Convert-OneFile {
         return
     }
 
+    # Сводка по выбранным дорожкам
     $profText = if ($null -eq $dvProfile) { 'нет/не определён' } else { "Profile $dvProfile" }
     $audioText = if ($audioStreams.Count -gt 0) {
         ($audioStreams | ForEach-Object {
@@ -542,7 +549,7 @@ function Convert-OneFile {
             }
         }
 
-        # 3. Собираем MP4
+        # 3. Собираем MP4: видео копируем, аудио и субтитры маппим по отдельности
         $ffArgs = @('-hide_banner', '-y')
 
         if ($willConvert) {
@@ -561,6 +568,7 @@ function Convert-OneFile {
 
         $ffArgs += @('-map', $videoMap)
 
+        # Аудио: копируем совместимое или перекодируем в выбранный кодек
         if ($audioStreams.Count -gt 0) {
             $audioPos = 0
             foreach ($audioStream in $audioStreams) {
@@ -617,6 +625,7 @@ function Convert-OneFile {
             $ffArgs += @('-an')
         }
 
+        # Субтитры: переносим как mov_text с сохранением метаданных
         if ($subtitleStreams.Count -gt 0) {
             $subtitlePos = 0
             foreach ($subtitleStream in $subtitleStreams) {
@@ -740,6 +749,7 @@ if ($files.Count -eq 0) {
 $ok = 0
 $fail = 0
 
+# Обрабатываем файлы по одному, ошибки не прерывают пакет
 for ($i = 0; $i -lt $files.Count; $i++) {
     $file = $files[$i]
     Write-Host ("[{0}/{1}] {2}" -f ($i + 1), $files.Count, $file.FullName) -ForegroundColor Cyan
