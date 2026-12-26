@@ -48,10 +48,6 @@
     Фильтр субтитров по языкам (тег language из ffprobe), например rus,eng.
     Применяется к выбранным SubtitleTracks или ко всем совместимым текстовым субтитрам.
 
-.PARAMETER EmbedTextSubs
-    Оставлен для обратной совместимости. Совместимые текстовые субтитры
-    теперь переносятся в MP4 по умолчанию.
-
 .PARAMETER Recurse
     Рекурсивно обходить вложенные папки при обработке каталога.
 
@@ -119,7 +115,6 @@ param(
 
     [string[]]$SubtitleTracks,
     [string[]]$SubtitleLanguages,
-    [switch]$EmbedTextSubs,
     [switch]$Recurse,
     [switch]$Force,
     [switch]$DryRun,
