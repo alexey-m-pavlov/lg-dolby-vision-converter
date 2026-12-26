@@ -84,6 +84,36 @@ ffprobe -v error -show_streams -of json "movie_dv.mp4"
 
 На LG файл должен запускаться с логотипом Dolby Vision; проверьте звук, переключение дорожек/субтитров и перемотку.
 
+## Инспектор файлов
+
+Скрипт `scripts\Get-DolbyVisionInfo.ps1` только читает метаданные и показывает:
+
+- наличие и профиль Dolby Vision, level, флаги BL/EL/RPU, HDR10-совместимость;
+- параметры видео, цвет и HDR10-метаданные;
+- вердикт для LG webOS (Profile 5/8 — remux, Profile 7 — конвертация в 8.1);
+- аудиодорожки: ID ffprobe и `a:N`, язык, title/описание, формат, каналы, частоту, битрейт, default/forced и действие при конвертации;
+- субтитры: ID, язык, описание, формат, default/forced и совместимость с MP4;
+- главы, вложения, количество видеопотоков и сводку по нескольким файлам.
+
+```powershell
+# Один файл
+.\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies\movie.mkv"
+
+# Папка рекурсивно
+.\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies" -Recurse
+
+# Машинно-читаемый вывод
+.\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies\movie.mkv" -Json
+```
+
+При запуске из `cmd.exe` указывайте `-File`, иначе Windows PowerShell может разбить путь с пробелами:
+
+```bat
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisionInfo.ps1" -Path "D:\Movies\movie.mkv"
+```
+
+Также можно перетащить MKV/MP4-файл или папку на `scripts\Get-DV.bat`.
+
 ## Ограничения
 
 - Profile 7 FEL: enhancement layer отбрасывается; телевизор LG всё равно не умеет его декодировать.
@@ -91,6 +121,10 @@ ffprobe -v error -show_streams -of json "movie_dv.mp4"
 - PGS/HDMV субтитры в MP4 не поддерживаются: используйте внешний SRT или конвертируйте текст заранее.
 - HDR10 fallback для Profile 7/8.1 описан в [`docs/RESEARCH.md`](docs/RESEARCH.md); для Profile 5 он не подходит.
 - Видео никогда не перекодируется. Полное перекодирование в HDR10/SDR требуется только для несовместимых источников и описано как отдельный тяжёлый вариант.
+
+## Разработка
+
+Работы по GitHub Issue ведутся в отдельной ветке вида `feature/IssueN`, где `N` — номер Issue.
 
 ## Структура репозитория
 
@@ -102,5 +136,7 @@ ffprobe -v error -show_streams -of json "movie_dv.mp4"
 │   └── RESEARCH.md
 └── scripts/
     ├── Convert-DolbyVisionMp4.ps1
-    └── Convert-DV.bat
+    ├── Convert-DV.bat
+    ├── Get-DolbyVisionInfo.ps1
+    └── Get-DV.bat
 ```
