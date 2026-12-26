@@ -1,4 +1,78 @@
-﻿[CmdletBinding()]
+﻿<#
+.SYNOPSIS
+    Конвертирует MKV с Dolby Vision в MP4 для воспроизведения на телевизорах LG.
+
+.DESCRIPTION
+    Выполняет lossless-remux видео без перекодирования. Для Dolby Vision Profile 7
+    преобразует метаданные в Profile 8.1 через dovi_tool с отбрасыванием enhancement layer.
+    Для Profile 5 и 8.x выполняет прямой remux. Аудио AC3/EAC3/AAC копируется,
+    несовместимые дорожки (TrueHD, DTS и др.) перекодируются в E-AC3 до 5.1.
+    Поддерживает пакетную обработку папок и рекурсивный обход.
+
+.PARAMETER Path
+    Входной MKV-файл или папка с MKV-файлами. Обязательный параметр.
+
+.PARAMETER OutDir
+    Папка для готовых MP4. По умолчанию результаты создаются рядом с исходниками
+    с суффиксом _dv.mp4. При обработке папки структура подпапок сохраняется.
+
+.PARAMETER Mode
+    Режим обработки:
+    Auto     - Profile 7 конвертируется в 8.1, Profile 5/8.x и HDR10 просто remux-ятся;
+    Remux    - всегда только remux без dovi_tool;
+    P7ToP81  - принудительная конвертация Profile 7 в Profile 8.1.
+
+.PARAMETER Audio
+    Режим аудио: Auto (копировать совместимое, иначе E-AC3), Eac3, Ac3, Aac или Copy.
+
+.PARAMETER AudioBitrate
+    Битрейт для E-AC3 в кбит/с. По умолчанию 768.
+
+.PARAMETER VideoTag
+    Тег видеопотока HEVC для Dolby Vision: dvh1 (по умолчанию) или dvhe.
+
+.PARAMETER PreferCompatibleAudio
+    Выбрать первую совместимую аудиодорожку AC3/EAC3/AAC/MP3 вместо первой аудиодорожки.
+
+.PARAMETER EmbedTextSubs
+    Встроить первые текстовые субтитры (SRT/ASS/SSA/WebVTT) в MP4 как mov_text.
+
+.PARAMETER Recurse
+    Рекурсивно обходить вложенные папки при обработке каталога.
+
+.PARAMETER Force
+    Перезаписывать существующие выходные файлы.
+
+.PARAMETER DryRun
+    Вывести планируемые команды ffmpeg и dovi_tool без запуска конвертации.
+
+.PARAMETER TempDir
+    Папка для временных HEVC-файлов при конвертации Profile 7.
+    По умолчанию используется папка результата. Временные файлы удаляются автоматически.
+
+.EXAMPLE
+    .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv"
+
+    Конвертирует один файл в автоматическом режиме, результат будет создан рядом
+    с исходником как movie_dv.mp4.
+
+.EXAMPLE
+    .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies" -OutDir "D:\Movies_DV" -Recurse -EmbedTextSubs
+
+    Рекурсивно обработает все MKV в папке, сохранит структуру подпапок в Movies_DV
+    и встроит первые текстовые субтитры.
+
+.EXAMPLE
+    .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv" -DryRun
+
+    Покажет команды без фактического запуска ffmpeg и dovi_tool.
+
+.NOTES
+    Требования: Windows PowerShell 5.1+, FFmpeg 9.x (ffmpeg, ffprobe),
+    dovi_tool.exe для Profile 7. Скрипт должен быть сохранён в UTF-8 with BOM.
+#>
+
+[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
     [string]$Path,
