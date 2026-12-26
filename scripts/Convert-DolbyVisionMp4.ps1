@@ -551,14 +551,12 @@ function Convert-OneFile {
             if (-not $fps -or $fps -eq '0/0' -or $fps -match '^0/') { $fps = '24000/1001' }
 
             $ffArgs += @('-framerate', $fps, '-i', $hevcP81, '-i', $File.FullName)
-            $videoInput = '0'
             $otherInput = '1'
             $videoMap = '0:v:0'
         } else {
             $ffArgs += @('-i', $File.FullName)
-            $videoInput = '0'
             $otherInput = '0'
-            $videoMap = ('{0}:{1}' -f $videoInput, $video.index)
+            $videoMap = ('0:{0}' -f $video.index)
         }
 
         $ffArgs += @('-map', $videoMap)
