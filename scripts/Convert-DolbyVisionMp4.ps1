@@ -8,7 +8,9 @@
     Для Profile 5 и 8.x выполняет прямой remux. По умолчанию в MP4 переносятся
     все аудиодорожки: AC3/EAC3/AAC/MP3 копируются, несовместимые (TrueHD, DTS и др.)
     перекодируются в E-AC3 до 5.1. Можно выбрать конкретные дорожки через AudioTracks.
-    Поддерживает пакетную обработку папок и рекурсивный обход.
+    Все совместимые текстовые субтитры также переносятся по умолчанию; выбор
+    доступен через SubtitleTracks и SubtitleLanguages, несовместимые (PGS/HDMV и др.)
+    пропускаются с предупреждением. Поддерживает пакетную обработку папок и рекурсивный обход.
 
 .PARAMETER Path
     Входной MKV-файл или папка с MKV-файлами. Обязательный параметр.
@@ -37,8 +39,18 @@
 .PARAMETER VideoTag
     Тег видеопотока HEVC для Dolby Vision: dvh1 (по умолчанию) или dvhe.
 
+.PARAMETER SubtitleTracks
+    ID (индексы потоков ffprobe) субтитров, которые нужно включить в MP4.
+    По умолчанию включаются все совместимые текстовые субтитры (SRT/ASS/SSA/WebVTT/mov_text).
+    Пример: -SubtitleTracks 4,5. Несовместимые с MP4 форматы при явном выборе дают ошибку.
+
+.PARAMETER SubtitleLanguages
+    Фильтр субтитров по языкам (тег language из ffprobe), например rus,eng.
+    Применяется к выбранным SubtitleTracks или ко всем совместимым текстовым субтитрам.
+
 .PARAMETER EmbedTextSubs
-    Встроить первые текстовые субтитры (SRT/ASS/SSA/WebVTT) в MP4 как mov_text.
+    Оставлен для обратной совместимости. Совместимые текстовые субтитры
+    теперь переносятся в MP4 по умолчанию.
 
 .PARAMETER Recurse
     Рекурсивно обходить вложенные папки при обработке каталога.
@@ -60,15 +72,20 @@
     с исходником как movie_dv.mp4.
 
 .EXAMPLE
-    .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies" -OutDir "D:\Movies_DV" -Recurse -EmbedTextSubs
+    .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies" -OutDir "D:\Movies_DV" -Recurse
 
     Рекурсивно обработает все MKV в папке, сохранит структуру подпапок в Movies_DV
-    и встроит первые текстовые субтитры.
+    и встроит все совместимые текстовые субтитры.
 
 .EXAMPLE
     .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv" -AudioTracks 1,3 -Audio Copy
 
     Включит в MP4 только аудиодорожки с ID 1 и 3 и скопирует их без перекодирования.
+
+.EXAMPLE
+    .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv" -SubtitleTracks 4,5 -SubtitleLanguages rus,eng
+
+    Включит в MP4 только субтитры с ID 4 и 5, дополнительно отфильтровав их по языкам.
 
 .EXAMPLE
     .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv" -DryRun
@@ -100,6 +117,8 @@ param(
     [ValidateSet('dvh1', 'dvhe')]
     [string]$VideoTag = 'dvh1',
 
+    [string[]]$SubtitleTracks,
+    [string[]]$SubtitleLanguages,
     [switch]$EmbedTextSubs,
     [switch]$Recurse,
     [switch]$Force,
@@ -144,6 +163,18 @@ function Format-CommandLine {
 function Invoke-Capture {
     param([string]$Exe, [string[]]$Arguments)
 
+    # ffprobe/dovi_tool выводят UTF-8; в Windows PowerShell 5.1 stdout нативных
+    # команд иначе декодируется в OEM-кодировке (cp866/cp1252).
+    $oldEncoding = $null
+    $encodingChanged = $false
+    try {
+        $oldEncoding = [Console]::OutputEncoding
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        $encodingChanged = $true
+    } catch {
+        $encodingChanged = $false
+    }
+
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
@@ -154,6 +185,9 @@ function Invoke-Capture {
         $code = -1
     } finally {
         $ErrorActionPreference = $old
+        if ($encodingChanged) {
+            try { [Console]::OutputEncoding = $oldEncoding } catch { }
+        }
     }
 
     $text = (@($output) | ForEach-Object { [string]$_ }) -join "`n"
@@ -236,6 +270,40 @@ function Test-BsfAvailable {
     return (($res.Output -split "`r?`n") -contains $Name)
 }
 
+function Get-TrackIdList {
+    param(
+        [string[]]$Values,
+        [string]$InvalidIdTemplate,
+        [string]$EmptyMessage
+    )
+
+    $ids = @()
+    foreach ($raw in $Values) {
+        foreach ($token in ($raw -split '[,;\s]+')) {
+            if (-not $token) { continue }
+            $parsedId = 0
+            if (-not [int]::TryParse($token, [ref]$parsedId)) {
+                throw ($InvalidIdTemplate -f $token)
+            }
+            if ($ids -notcontains $parsedId) { $ids += $parsedId }
+        }
+    }
+
+    if ($ids.Count -eq 0) { throw $EmptyMessage }
+    return $ids
+}
+
+function Get-SubtitleCodecLabel {
+    param([string]$Codec)
+
+    switch ($Codec) {
+        'hdmv_pgs_subtitle' { return 'PGS/HDMV' }
+        'dvd_subtitle' { return 'DVD VobSub' }
+        'dvb_subtitle' { return 'DVB' }
+        default { return $Codec }
+    }
+}
+
 function Convert-OneFile {
     param([System.IO.FileInfo]$File, [string]$InputRoot)
 
@@ -252,21 +320,9 @@ function Convert-OneFile {
     $audioStreams = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' })
 
     if ($AudioTracks -and $AudioTracks.Count -gt 0) {
-        $trackIds = @()
-        foreach ($raw in $AudioTracks) {
-            foreach ($token in ($raw -split '[,;\s]+')) {
-                if (-not $token) { continue }
-                $parsedId = 0
-                if (-not [int]::TryParse($token, [ref]$parsedId)) {
-                    throw "Некорректный ID аудиодорожки: $token"
-                }
-                if ($trackIds -notcontains $parsedId) { $trackIds += $parsedId }
-            }
-        }
-
-        if ($trackIds.Count -eq 0) {
-            throw 'Не указаны ID аудиодорожек для AudioTracks.'
-        }
+        $trackIds = @(Get-TrackIdList -Values $AudioTracks `
+            -InvalidIdTemplate 'Некорректный ID аудиодорожки: {0}' `
+            -EmptyMessage 'Не указаны ID аудиодорожек для AudioTracks.')
 
         $selected = @()
         foreach ($trackId in $trackIds) {
@@ -284,12 +340,83 @@ function Convert-OneFile {
         $audioStreams = $selected
     }
 
-    $sub = $null
-    if ($EmbedTextSubs) {
-        $sub = @($probe.streams | Where-Object {
-            $_.codec_type -eq 'subtitle' -and
-            (@('subrip', 'ass', 'ssa', 'mov_text', 'webvtt') -contains $_.codec_name)
-        }) | Select-Object -First 1
+    $textSubtitleCodecs = @('subrip', 'ass', 'ssa', 'mov_text', 'webvtt')
+    $allSubtitleStreams = @($probe.streams | Where-Object { $_.codec_type -eq 'subtitle' })
+    $compatibleSubtitleStreams = @($allSubtitleStreams | Where-Object {
+        $textSubtitleCodecs -contains $_.codec_name
+    })
+    $unsupportedSubtitleStreams = @($allSubtitleStreams | Where-Object {
+        $textSubtitleCodecs -notcontains $_.codec_name
+    })
+
+    $availableSubtitleIds = if ($allSubtitleStreams.Count -gt 0) {
+        ($allSubtitleStreams | ForEach-Object {
+            "ID $($_.index) ($(Get-SubtitleCodecLabel ([string]$_.codec_name)))"
+        }) -join ', '
+    } else {
+        'нет'
+    }
+
+    if ($SubtitleTracks -and $SubtitleTracks.Count -gt 0) {
+        $subtitleTrackIds = @(Get-TrackIdList -Values $SubtitleTracks `
+            -InvalidIdTemplate 'Некорректный ID субтитра: {0}' `
+            -EmptyMessage 'Не указаны ID субтитров для SubtitleTracks.')
+
+        $subtitleStreams = @()
+        foreach ($subtitleTrackId in $subtitleTrackIds) {
+            $found = $allSubtitleStreams | Where-Object { [int]$_.index -eq $subtitleTrackId } | Select-Object -First 1
+            if (-not $found) {
+                throw "Субтитр с ID $subtitleTrackId не найден. Доступные ID субтитров: $availableSubtitleIds."
+            }
+            if ($textSubtitleCodecs -notcontains $found.codec_name) {
+                $label = Get-SubtitleCodecLabel ([string]$found.codec_name)
+                $compatibleIds = if ($compatibleSubtitleStreams.Count -gt 0) {
+                    ($compatibleSubtitleStreams | ForEach-Object { [string]$_.index }) -join ', '
+                } else {
+                    'нет'
+                }
+                throw "Субтитр с ID $subtitleTrackId ($label) не поддерживается в MP4. Доступные для встраивания ID: $compatibleIds."
+            }
+            $subtitleStreams += $found
+        }
+    } else {
+        $subtitleStreams = $compatibleSubtitleStreams
+    }
+
+    if ($SubtitleLanguages -and $SubtitleLanguages.Count -gt 0) {
+        $languageFilter = @()
+        foreach ($raw in $SubtitleLanguages) {
+            foreach ($token in ($raw -split '[,;\s]+')) {
+                if (-not $token) { continue }
+                $lang = $token.ToLowerInvariant()
+                if ($languageFilter -notcontains $lang) { $languageFilter += $lang }
+            }
+        }
+
+        if ($languageFilter.Count -eq 0) {
+            throw 'Не указаны языки для SubtitleLanguages.'
+        }
+
+        $subtitleStreams = @($subtitleStreams | Where-Object {
+            $streamLang = if ($_.tags -and $_.tags.language) {
+                ([string]$_.tags.language).ToLowerInvariant()
+            } else {
+                ''
+            }
+            $languageFilter -contains $streamLang
+        })
+
+        if ($subtitleStreams.Count -eq 0) {
+            throw ('Совместимые субтитры с указанными языками не найдены: {0}.' -f ($languageFilter -join ', '))
+        }
+    }
+
+    $unsupportedSubtitleText = if ($unsupportedSubtitleStreams.Count -gt 0) {
+        ($unsupportedSubtitleStreams | ForEach-Object {
+            "ID $($_.index) ($(Get-SubtitleCodecLabel ([string]$_.codec_name)))"
+        }) -join ', '
+    } else {
+        ''
     }
 
     # Формируем путь результата
@@ -324,9 +451,24 @@ function Convert-OneFile {
     } else {
         'нет'
     }
+    $subtitleText = if ($subtitleStreams.Count -gt 0) {
+        ($subtitleStreams | ForEach-Object {
+            $lang = if ($_.tags -and $_.tags.language) { [string]$_.tags.language } else { '?' }
+            "ID $($_.index): $($_.codec_name), $lang"
+        }) -join '; '
+    } else {
+        'нет'
+    }
+    if ($unsupportedSubtitleStreams.Count -gt 0) {
+        $subtitleText += '; пропущено: ' + $unsupportedSubtitleText
+    }
 
-    Write-Host ("  Видео: {0} {1}x{2}, DV: {3}; аудио: {4}" -f `
-        $video.codec_name, $video.width, $video.height, $profText, $audioText)
+    Write-Host ("  Видео: {0} {1}x{2}, DV: {3}; аудио: {4}; субтитры: {5}" -f `
+        $video.codec_name, $video.width, $video.height, $profText, $audioText, $subtitleText)
+
+    if ($unsupportedSubtitleStreams.Count -gt 0) {
+        Write-Warning ("Субтитры, несовместимые с MP4, пропущены: {0}." -f $unsupportedSubtitleText)
+    }
 
     # Нужна ли конвертация Profile 7 -> 8.1
     $willConvert = $false
@@ -482,11 +624,39 @@ function Convert-OneFile {
             $ffArgs += @('-an')
         }
 
-        if ($sub) {
-            $ffArgs += @(
-                '-map', ('{0}:{1}' -f $otherInput, $sub.index),
-                '-c:s', 'mov_text'
-            )
+        if ($subtitleStreams.Count -gt 0) {
+            $subtitlePos = 0
+            foreach ($subtitleStream in $subtitleStreams) {
+                $ffArgs += @('-map', ('{0}:{1}' -f $otherInput, $subtitleStream.index))
+
+                $subLang = if ($subtitleStream.tags -and $subtitleStream.tags.language) {
+                    ([string]$subtitleStream.tags.language).Trim()
+                } else {
+                    $null
+                }
+                if ($subLang) {
+                    $ffArgs += @(('-metadata:s:s:{0}' -f $subtitlePos), ('language=' + $subLang))
+                }
+
+                $subTitle = if ($subtitleStream.tags -and $subtitleStream.tags.title) {
+                    ([string]$subtitleStream.tags.title).Trim()
+                } elseif ($subtitleStream.tags -and $subtitleStream.tags.description) {
+                    ([string]$subtitleStream.tags.description).Trim()
+                } else {
+                    $null
+                }
+                if ($subTitle) {
+                    # MP4 хранит название дорожки в handler_name; title оставляем для совместимости.
+                    $ffArgs += @(
+                        ('-metadata:s:s:{0}' -f $subtitlePos), ('title=' + $subTitle),
+                        ('-metadata:s:s:{0}' -f $subtitlePos), ('handler_name=' + $subTitle)
+                    )
+                }
+
+                # FFmpeg при явном -map сохраняет disposition (default/forced) исходного потока.
+                $subtitlePos++
+            }
+            $ffArgs += @('-c:s', 'mov_text')
         }
 
         # Видео всегда копируем, без перекодирования
