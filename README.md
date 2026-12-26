@@ -1,0 +1,103 @@
+# LG Dolby Vision MKV → MP4 Converter
+
+Набор скриптов для подготовки Dolby Vision MKV к воспроизведению на телевизорах LG. Встроенный плеер LG webOS воспроизводит Dolby Vision из MP4/MOV, но обычно не поддерживает DV в MKV и не декодирует dual-layer Profile 7 с UHD Blu-ray.
+
+Скрипты выполняют **lossless-remux видео** (без перекодирования) и при необходимости:
+
+- преобразуют Dolby Vision **Profile 7 → Profile 8.1** через `dovi_tool`;
+- оставляют Profile 5 / 8.x без изменений;
+- копируют совместимое аудио (AC3/EAC3/AAC) или перекодируют TrueHD/DTS и другое в **E-AC3 5.1**;
+- встраивают текстовые субтитры как `mov_text` (PGS не поддерживается MP4);
+- записывают MP4 с `faststart`, тегом `dvh1` и корректной конфигурацией Dolby Vision.
+
+Технические подробности и источники: [`docs/RESEARCH.md`](docs/RESEARCH.md).
+
+## Требования
+
+- Windows 10/11, Windows PowerShell 5.1+.
+- **FFmpeg 9.x** (`ffmpeg.exe` и `ffprobe.exe` в `PATH`) — нужны bitstream-фильтры `dovi_rpu` и `dovi_split`.
+- **`dovi_tool.exe`** — только для файлов с Dolby Vision Profile 7. Скачать Windows-сборку можно из [GitHub Releases](https://github.com/quietvoid/dovi_tool/releases). Положите `dovi_tool.exe` рядом со скриптом или добавьте в `PATH`.
+- Свободное место на диске для временного HEVC при конвертации Profile 7 (примерно размер видеофайла).
+
+## Быстрый старт
+
+```powershell
+# Один файл, автоматический режим
+.\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv"
+
+# Папка рекурсивно, результаты в отдельную папку, с текстовыми субтитрами
+.\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies" -OutDir "D:\Movies_DV" -Recurse -EmbedTextSubs
+
+# Сначала посмотреть команды без запуска
+.\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv" -DryRun
+```
+
+Или перетащите MKV/папку на `scripts\Convert-DV.bat`.
+
+## Параметры PowerShell-скрипта
+
+| Параметр | Значение по умолчанию | Описание |
+|---|---|---|
+| `-Path` | обязательный | Файл или папка с MKV. |
+| `-OutDir` | рядом с исходником | Папка для результатов; при обходе папки сохраняется структура подпапок. |
+| `-Mode` | `Auto` | `Auto` — P7 конвертировать, P5/P8 remux; `Remux` — всегда только remux; `P7ToP81` — принудительно P7→8.1. |
+| `-Audio` | `Auto` | `Auto`, `Eac3`, `Ac3`, `Aac`, `Copy`. |
+| `-AudioBitrate` | `768` | Битрейт для E-AC3 в кбит/с. |
+| `-VideoTag` | `dvh1` | Тег видеопотока для DV: `dvh1` или `dvhe`. |
+| `-PreferCompatibleAudio` | выкл. | Выбрать существующую дорожку AC3/EAC3/AAC вместо первой. |
+| `-EmbedTextSubs` | выкл. | Встроить первые текстовые субтитры как `mov_text`. |
+| `-Recurse` | выкл. | Рекурсивный обход папки. |
+| `-Force` | выкл. | Перезаписать существующий результат. |
+| `-DryRun` | выкл. | Показать команды, ничего не запускать. |
+| `-TempDir` | папка результата | Куда складывать временные HEVC-файлы. |
+
+## Режимы работы
+
+### Auto (рекомендуется)
+
+- **Profile 5 / 8.1 / 8.4** — прямой remux в MP4: быстро, качество 1:1.
+- **Profile 7** — извлечение HEVC, `dovi_tool -m 2 convert --discard` (EL отбрасывается, RPU переписывается в Profile 8.1), сборка MP4 с `-bsf:v dovi_rpu=compression=none` и `-strict unofficial`.
+- **Без Dolby Vision** — обычный remux HEVC в MP4 с тегом `hvc1`.
+
+### Remux
+
+Только `ffmpeg -c:v copy`. Подходит для Profile 5/8.x и HDR10. Для Profile 7 не даст Dolby Vision на LG.
+
+### P7ToP81
+
+Принудительная конвертация Profile 7 → 8.1. Если профиль не 7, скрипт завершится с ошибкой.
+
+## Проверка результата
+
+```powershell
+ffprobe -v error -show_streams -of json "movie_dv.mp4"
+```
+
+Ожидаемые признаки:
+
+- видео: `codec_name: hevc`, `codec_tag_string: dvh1` (или `dvhe`);
+- в `side_data_list`: `DOVI configuration record`, для P7 после конвертации `dv_profile: 8`;
+- аудио: `eac3`/`ac3`/`aac`, если исходное аудио было несовместимым.
+
+На LG файл должен запускаться с логотипом Dolby Vision; проверьте звук, переключение дорожек/субтитров и перемотку.
+
+## Ограничения
+
+- Profile 7 FEL: enhancement layer отбрасывается; телевизор LG всё равно не умеет его декодировать.
+- Profile 5 нельзя «освобождать» от DV простым strip — цвета станут неверными (IPTPQc2). Для LG оставляем Profile 5 в MP4.
+- PGS/HDMV субтитры в MP4 не поддерживаются: используйте внешний SRT или конвертируйте текст заранее.
+- HDR10 fallback для Profile 7/8.1 описан в [`docs/RESEARCH.md`](docs/RESEARCH.md); для Profile 5 он не подходит.
+- Видео никогда не перекодируется. Полное перекодирование в HDR10/SDR требуется только для несовместимых источников и описано как отдельный тяжёлый вариант.
+
+## Структура репозитория
+
+```text
+.
+├── AGENTS.md
+├── README.md
+├── docs/
+│   └── RESEARCH.md
+└── scripts/
+    ├── Convert-DolbyVisionMp4.ps1
+    └── Convert-DV.bat
+```
