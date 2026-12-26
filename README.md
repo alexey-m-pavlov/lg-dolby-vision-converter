@@ -106,6 +106,12 @@ ffprobe -v error -show_streams -of json "movie_dv.mp4"
 .\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies\movie.mkv" -Json
 ```
 
+При запуске из `cmd.exe` указывайте `-File`, иначе Windows PowerShell может разбить путь с пробелами:
+
+```bat
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisionInfo.ps1" -Path "D:\Movies\movie.mkv"
+```
+
 ## Ограничения
 
 - Profile 7 FEL: enhancement layer отбрасывается; телевизор LG всё равно не умеет его декодировать.
