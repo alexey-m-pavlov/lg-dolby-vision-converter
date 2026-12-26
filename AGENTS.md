@@ -13,6 +13,7 @@
 - `scripts/Convert-DolbyVisionMp4.ps1` — основной конвертер (PowerShell 5.1+).
 - `scripts/Convert-DV.bat` — drag-and-drop обёртка для запуска PowerShell-скрипта.
 - `scripts/Get-DolbyVisionInfo.ps1` — read-only инспектор DV/аудио/субтитров (текст и JSON).
+- `scripts/Get-DolbyVisionInfo.bat` — drag-and-drop обёртка для инспектора.
 - `AGENTS.md` — правила работы в репозитории.
 
 ## 3. Runtime и зависимости

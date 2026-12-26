@@ -112,6 +112,8 @@ ffprobe -v error -show_streams -of json "movie_dv.mp4"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisionInfo.ps1" -Path "D:\Movies\movie.mkv"
 ```
 
+Также можно перетащить MKV/MP4-файл или папку на `scripts\Get-DolbyVisionInfo.bat`.
+
 ## Ограничения
 
 - Profile 7 FEL: enhancement layer отбрасывается; телевизор LG всё равно не умеет его декодировать.
@@ -135,5 +137,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisi
 └── scripts/
     ├── Convert-DolbyVisionMp4.ps1
     ├── Convert-DV.bat
-    └── Get-DolbyVisionInfo.ps1
+    ├── Get-DolbyVisionInfo.ps1
+    └── Get-DolbyVisionInfo.bat
 ```
