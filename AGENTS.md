@@ -48,6 +48,7 @@ ffprobe -v error -show_streams -of json "output_dv.mp4"
 - Profile 5/8.x: прямой remux в MP4 с тегом `dvh1` и `-strict unofficial`;
 - Profile 7: цепочка `ffmpeg -> dovi_tool -m 2 convert --discard -> ffmpeg` с `-bsf:v dovi_rpu=compression=none`;
 - аудио: копирование AC3/EAC3/AAC или перекодирование в E-AC3 не более 6 каналов;
+- субтитры: перенос всех совместимых текстовых дорожек как `mov_text` с сохранением языка/title/disposition, пропуск PGS с предупреждением, работа `SubtitleTracks`/`SubtitleLanguages`;
 - экранирование путей с пробелами и кириллицей;
 - удаление временных HEVC-файлов даже при ошибке.
 

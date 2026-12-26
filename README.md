@@ -7,7 +7,7 @@
 - преобразуют Dolby Vision **Profile 7 → Profile 8.1** через `dovi_tool`;
 - оставляют Profile 5 / 8.x без изменений;
 - переносят все аудиодорожки по умолчанию: совместимое аудио (AC3/EAC3/AAC) копируется, TrueHD/DTS и другое перекодируется в **E-AC3 5.1**; при необходимости можно выбрать конкретные дорожки по ID;
-- встраивают текстовые субтитры как `mov_text` (PGS не поддерживается MP4);
+- переносят все совместимые текстовые субтитры как `mov_text` (с выбором по ID/языку; PGS/HDMV и другие растровые форматы пропускаются с предупреждением);
 - записывают MP4 с `faststart`, тегом `dvh1` и корректной конфигурацией Dolby Vision.
 
 Технические подробности и источники: [`docs/RESEARCH.md`](docs/RESEARCH.md).
@@ -25,11 +25,14 @@
 # Один файл, автоматический режим
 .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv"
 
-# Папка рекурсивно, результаты в отдельную папку, с текстовыми субтитрами
-.\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies" -OutDir "D:\Movies_DV" -Recurse -EmbedTextSubs
+# Папка рекурсивно, результаты в отдельную папку
+.\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies" -OutDir "D:\Movies_DV" -Recurse
 
 # Выбрать конкретные аудиодорожки по ID из ffprobe и скопировать их без перекодирования
 .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv" -AudioTracks 1,3 -Audio Copy
+
+# Выбрать субтитры по ID и оставить только русские и английские
+.\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv" -SubtitleTracks 4,5 -SubtitleLanguages rus,eng
 
 # Сначала посмотреть команды без запуска
 .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv" -DryRun
@@ -48,7 +51,9 @@
 | `-AudioTracks` | все дорожки | ID (индексы потоков ffprobe) аудиодорожек для включения в MP4, например `1,2,5`. |
 | `-AudioBitrate` | `768` | Битрейт для E-AC3 в кбит/с. |
 | `-VideoTag` | `dvh1` | Тег видеопотока для DV: `dvh1` или `dvhe`. |
-| `-EmbedTextSubs` | выкл. | Встроить первые текстовые субтитры как `mov_text`. |
+| `-SubtitleTracks` | все совместимые | ID (индексы потоков ffprobe) субтитров для включения в MP4, например `4,5`. Явный выбор несовместимого с MP4 формата даёт ошибку. |
+| `-SubtitleLanguages` | без фильтра | Фильтр субтитров по языкам (`language` из ffprobe), например `rus,eng`. |
+| `-EmbedTextSubs` | — | Оставлен для обратной совместимости: совместимые текстовые субтитры теперь переносятся по умолчанию. |
 | `-Recurse` | выкл. | Рекурсивный обход папки. |
 | `-Force` | выкл. | Перезаписать существующий результат. |
 | `-DryRun` | выкл. | Показать команды, ничего не запускать. |
@@ -118,7 +123,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisi
 
 - Profile 7 FEL: enhancement layer отбрасывается; телевизор LG всё равно не умеет его декодировать.
 - Profile 5 нельзя «освобождать» от DV простым strip — цвета станут неверными (IPTPQc2). Для LG оставляем Profile 5 в MP4.
-- PGS/HDMV субтитры в MP4 не поддерживаются: используйте внешний SRT или конвертируйте текст заранее.
+- PGS/HDMV и другие растровые субтитры в MP4 не поддерживаются: конвертер пропускает их с предупреждением. Используйте внешний SRT или конвертируйте текст заранее.
 - HDR10 fallback для Profile 7/8.1 описан в [`docs/RESEARCH.md`](docs/RESEARCH.md); для Profile 5 он не подходит.
 - Видео никогда не перекодируется. Полное перекодирование в HDR10/SDR требуется только для несовместимых источников и описано как отдельный тяжёлый вариант.
 
