@@ -84,6 +84,28 @@ ffprobe -v error -show_streams -of json "movie_dv.mp4"
 
 На LG файл должен запускаться с логотипом Dolby Vision; проверьте звук, переключение дорожек/субтитров и перемотку.
 
+## Инспектор файлов
+
+Скрипт `scripts\Get-DolbyVisionInfo.ps1` только читает метаданные и показывает:
+
+- наличие и профиль Dolby Vision, level, флаги BL/EL/RPU, HDR10-совместимость;
+- параметры видео, цвет и HDR10-метаданные;
+- вердикт для LG webOS (Profile 5/8 — remux, Profile 7 — конвертация в 8.1);
+- аудиодорожки: ID ffprobe и `a:N`, язык, title/описание, формат, каналы, частоту, битрейт, default/forced и действие при конвертации;
+- субтитры: ID, язык, описание, формат, default/forced и совместимость с MP4;
+- главы, вложения, количество видеопотоков и сводку по нескольким файлам.
+
+```powershell
+# Один файл
+.\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies\movie.mkv"
+
+# Папка рекурсивно
+.\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies" -Recurse
+
+# Машинно-читаемый вывод
+.\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies\movie.mkv" -Json
+```
+
 ## Ограничения
 
 - Profile 7 FEL: enhancement layer отбрасывается; телевизор LG всё равно не умеет его декодировать.
@@ -106,5 +128,6 @@ ffprobe -v error -show_streams -of json "movie_dv.mp4"
 │   └── RESEARCH.md
 └── scripts/
     ├── Convert-DolbyVisionMp4.ps1
-    └── Convert-DV.bat
+    ├── Convert-DV.bat
+    └── Get-DolbyVisionInfo.ps1
 ```

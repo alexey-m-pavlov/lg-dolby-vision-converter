@@ -12,6 +12,7 @@
 - `docs/RESEARCH.md` — технические изыскания: профили Dolby Vision, возможности LG, флаги FFmpeg, `dovi_tool`, аудио, субтитры и ограничения.
 - `scripts/Convert-DolbyVisionMp4.ps1` — основной конвертер (PowerShell 5.1+).
 - `scripts/Convert-DV.bat` — drag-and-drop обёртка для запуска PowerShell-скрипта.
+- `scripts/Get-DolbyVisionInfo.ps1` — read-only инспектор DV/аудио/субтитров (текст и JSON).
 - `AGENTS.md` — правила работы в репозитории.
 
 ## 3. Runtime и зависимости
@@ -19,7 +20,7 @@
 - Целевая ОС: Windows 10/11.
 - PowerShell 5.1+ (совместимость с Windows PowerShell обязательна).
 - FFmpeg 9.x: нужны `ffmpeg.exe`, `ffprobe.exe`, bitstream-фильтры `dovi_rpu` и (для HDR10 fallback) `dovi_split`.
-- `dovi_tool.exe` — только для Dolby Vision Profile 7 (преобразование в Profile 8.1).
+- `dovi_tool.exe` — для Dolby Vision Profile 7 (преобразование в Profile 8.1), а также опционально для fallback-определения профиля DV в инспекторе.
 - Внешние библиотеки и пакетные менеджеры не используются.
 
 ## 4. Проверки
@@ -28,8 +29,14 @@
 # Синтаксис PowerShell-скрипта
 powershell.exe -NoProfile -Command "$null = [System.Management.Automation.Language.Parser]::ParseFile('scripts\Convert-DolbyVisionMp4.ps1', [ref]$null, [ref]$null)"
 
+# Синтаксис инспектора
+powershell.exe -NoProfile -Command "$null = [System.Management.Automation.Language.Parser]::ParseFile('scripts\Get-DolbyVisionInfo.ps1', [ref]$null, [ref]$null)"
+
 # Просмотр команд без запуска конвертации
 .\scripts\Convert-DolbyVisionMp4.ps1 -Path "input.mkv" -DryRun
+
+# Проверка файла инспектором
+.\scripts\Get-DolbyVisionInfo.ps1 -Path "input.mkv"
 
 # Проверка выходного файла
 ffprobe -v error -show_streams -of json "output_dv.mp4"

@@ -165,6 +165,8 @@ ffmpeg -hide_banner -i "movie.mkv" ^
 ffprobe -v error -show_streams -of json "movie_dv.mp4"
 ```
 
+Для предварительной проверки исходных файлов и результатов используется `scripts/Get-DolbyVisionInfo.ps1` (человекочитаемый отчёт или `-Json`).
+
 Признаки корректного файла:
 
 - `codec_name: hevc`;
