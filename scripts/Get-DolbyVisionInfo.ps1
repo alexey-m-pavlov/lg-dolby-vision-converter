@@ -1,0 +1,993 @@
+﻿<#
+.SYNOPSIS
+    Показывает информацию о Dolby Vision, видео, аудио и субтитрах в MKV/MP4.
+
+.DESCRIPTION
+    Служебный read-only скрипт для анализа одного или нескольких файлов.
+    Читает метаданные через ffprobe, при необходимости уточняет профиль Dolby Vision
+    через dovi_tool. Выводит профиль и флаги DV, параметры видео и HDR10,
+    аудиодорожки с ID/языком/описанием/форматом, субтитры и итоговую оценку
+    совместимости с LG webOS / MP4.
+
+.PARAMETER Path
+    Файл, несколько файлов или папка с MKV/MP4/M4V/MOV. Обязательный параметр.
+
+.PARAMETER Recurse
+    Рекурсивно обходить вложенные папки.
+
+.PARAMETER Json
+    Вывести результат в формате JSON вместо текстового отчёта.
+
+.EXAMPLE
+    .\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies\movie.mkv"
+
+    Покажет подробный отчёт по одному файлу.
+
+.EXAMPLE
+    .\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies" -Recurse
+
+    Проверит все MKV/MP4/M4V/MOV в папке рекурсивно и покажет сводку.
+
+.EXAMPLE
+    .\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies\movie.mkv" -Json
+
+    Выведет данные в машинно-читаемом формате JSON.
+
+.NOTES
+    Требования: Windows PowerShell 5.1+, FFprobe из состава FFmpeg 9.x.
+    dovi_tool.exe опционален и нужен только для fallback-определения профиля DV
+    при отсутствии DOVI configuration record. Скрипт сохраняется в UTF-8 with BOM.
+#>
+
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true, Position = 0)]
+    [string[]]$Path,
+
+    [switch]$Recurse,
+    [switch]$Json
+)
+
+$ErrorActionPreference = 'Stop'
+
+$scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+
+function Resolve-Tool {
+    param([string]$Name, [switch]$Optional)
+
+    $local = Join-Path $scriptDir ($Name + '.exe')
+    if (Test-Path -LiteralPath $local) { return $local }
+
+    foreach ($candidate in @($Name, ($Name + '.exe'))) {
+        $cmd = Get-Command $candidate -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cmd) { return $cmd.Source }
+    }
+
+    if ($Optional) { return $null }
+
+    throw "Не найден $Name. Установите FFmpeg (ffmpeg + ffprobe) в PATH или положите .exe рядом со скриптом."
+}
+
+$script:Ffprobe  = Resolve-Tool 'ffprobe'
+$script:DoviTool = Resolve-Tool 'dovi_tool' -Optional
+
+function Invoke-Capture {
+    param([string]$Exe, [string[]]$Arguments)
+
+    # ffprobe/dovi_tool выводят UTF-8; в Windows PowerShell 5.1 stdout нативных
+    # команд иначе декодируется в OEM-кодировке (cp866/cp1252).
+    $oldEncoding = $null
+    $encodingChanged = $false
+    try {
+        $oldEncoding = [Console]::OutputEncoding
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        $encodingChanged = $true
+    } catch {
+        $encodingChanged = $false
+    }
+
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & $Exe @Arguments 2>$null
+        $code = $LASTEXITCODE
+    } catch {
+        $output = @()
+        $code = -1
+    } finally {
+        $ErrorActionPreference = $old
+        if ($encodingChanged) {
+            try { [Console]::OutputEncoding = $oldEncoding } catch { }
+        }
+    }
+
+    $text = (@($output) | ForEach-Object { [string]$_ }) -join "`n"
+    return [pscustomobject]@{ ExitCode = $code; Output = $text }
+}
+
+function ConvertTo-Decimal {
+    param($Value)
+
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [double] -or $Value -is [single] -or $Value -is [decimal] -or
+        $Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte]) {
+        return [double]$Value
+    }
+
+    $text = ([string]$Value).Trim()
+    if (-not $text) { return $null }
+
+    if ($text -match '^\s*(-?\d+(?:\.\d+)?)\s*/\s*(-?\d+(?:\.\d+)?)\s*$') {
+        $num = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture)
+        $den = [double]::Parse($Matches[2], [Globalization.CultureInfo]::InvariantCulture)
+        if ($den -eq 0) { return $null }
+        return $num / $den
+    }
+
+    $parsed = 0.0
+    if ([double]::TryParse($text, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$parsed)) {
+        return $parsed
+    }
+    return $null
+}
+
+function Format-Number {
+    param($Value, [string]$Format = '0.##')
+
+    $num = ConvertTo-Decimal $Value
+    if ($null -eq $num) { return '—' }
+    return $num.ToString($Format, [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Format-Size {
+    param($Bytes)
+
+    $num = ConvertTo-Decimal $Bytes
+    if ($null -eq $num -or $num -le 0) { return '—' }
+
+    $units = @('Б', 'КБ', 'МБ', 'ГБ', 'ТБ')
+    $idx = 0
+    while ($num -ge 1024 -and $idx -lt ($units.Count - 1)) {
+        $num = $num / 1024
+        $idx++
+    }
+
+    if ($idx -eq 0) { return ('{0:0} {1}' -f $num, $units[$idx]) }
+    return [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:0.##} {1}', $num, $units[$idx])
+}
+
+function Format-Duration {
+    param($Seconds)
+
+    $num = ConvertTo-Decimal $Seconds
+    if ($null -eq $num -or $num -lt 0) { return '—' }
+
+    $ts = [TimeSpan]::FromSeconds([double]$num)
+    if ($ts.TotalHours -ge 1) {
+        return ('{0:00}:{1:00}:{2:00}' -f [int][Math]::Floor($ts.TotalHours), $ts.Minutes, $ts.Seconds)
+    }
+    return ('{0:00}:{1:00}' -f $ts.Minutes, $ts.Seconds)
+}
+
+function Format-Bitrate {
+    param($BitsPerSecond)
+
+    $num = ConvertTo-Decimal $BitsPerSecond
+    if ($null -eq $num -or $num -le 0) { return '—' }
+    if ($num -ge 1000000) {
+        return [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:0.##} Мбит/с', ($num / 1000000))
+    }
+    return [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:0} кбит/с', ($num / 1000))
+}
+
+function Format-SampleRate {
+    param($Rate)
+
+    $num = ConvertTo-Decimal $Rate
+    if ($null -eq $num -or $num -le 0) { return '—' }
+    if (($num % 1000) -eq 0) { return ('{0} кГц' -f [int]($num / 1000)) }
+    return [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:0.#} кГц', ($num / 1000))
+}
+
+function Format-Fps {
+    param($Stream)
+
+    foreach ($candidate in @($Stream.avg_frame_rate, $Stream.r_frame_rate)) {
+        $fps = ConvertTo-Decimal $candidate
+        if ($null -ne $fps -and $fps -gt 0 -and $fps -lt 1000) {
+            return $fps.ToString('0.###', [Globalization.CultureInfo]::InvariantCulture)
+        }
+    }
+    return '—'
+}
+
+function Format-Channels {
+    param($Stream)
+
+    if ($Stream.channel_layout) {
+        $layout = ([string]$Stream.channel_layout) -replace '\(.*\)', ''
+        $layout = $layout.Trim()
+        if ($layout) { return $layout }
+    }
+    if ($Stream.channels) { return ('{0} ch' -f $Stream.channels) }
+    return '—'
+}
+
+function Get-TagValue {
+    param($Object, [string[]]$Names)
+
+    if ($null -eq $Object -or $null -eq $Object.tags) { return $null }
+
+    foreach ($name in $Names) {
+        $prop = $Object.tags.PSObject.Properties[$name]
+        if ($prop -and $null -ne $prop.Value) {
+            $val = ([string]$prop.Value).Trim()
+            if ($val) { return $val }
+        }
+    }
+
+    foreach ($prop in $Object.tags.PSObject.Properties) {
+        foreach ($name in $Names) {
+            if ($prop.Name -ieq $name -and $null -ne $prop.Value) {
+                $val = ([string]$prop.Value).Trim()
+                if ($val) { return $val }
+            }
+        }
+    }
+
+    return $null
+}
+
+function Get-StreamBitrate {
+    param($Stream)
+
+    $direct = ConvertTo-Decimal $Stream.bit_rate
+    if ($null -ne $direct -and $direct -gt 0) { return $direct }
+
+    $bps = Get-TagValue $Stream @('BPS')
+    if (-not $bps -and $Stream.tags) {
+        foreach ($prop in $Stream.tags.PSObject.Properties) {
+            if ($prop.Name -match '^BPS(-\w+)?$' -and $prop.Value) {
+                $bps = [string]$prop.Value
+                break
+            }
+        }
+    }
+
+    if ($bps) { return (ConvertTo-Decimal $bps) }
+    return $null
+}
+
+function Get-ObjectFlagValue {
+    param($Object, [string]$Name)
+
+    if ($null -eq $Object) { return $null }
+    $prop = $Object.PSObject.Properties[$Name]
+    if (-not $prop -or $null -eq $prop.Value) { return $null }
+    return [int]$prop.Value
+}
+
+function Get-CODECDisplay {
+    param($Stream)
+
+    $codec = [string]$Stream.codec_name
+    $codecProfile = if ($Stream.profile) { [string]$Stream.profile } else { $null }
+
+    switch ($codec) {
+        'ac3' { return 'AC-3 [ac3]' }
+        'eac3' { return 'E-AC-3 (Dolby Digital Plus) [eac3]' }
+        'aac' { return 'AAC [aac]' }
+        'mp3' { return 'MP3 [mp3]' }
+        'truehd' { return 'TrueHD [truehd]' }
+        'dts' {
+            if ($codecProfile -and $codecProfile -match 'DTS-HD MA') { return 'DTS-HD MA [dts]' }
+            if ($codecProfile -and $codecProfile -match 'DTS-HD') { return 'DTS-HD [dts]' }
+            return 'DTS [dts]'
+        }
+        'flac' { return 'FLAC [flac]' }
+        'opus' { return 'Opus [opus]' }
+        'vorbis' { return 'Vorbis [vorbis]' }
+        default {
+            if ($codec -like 'pcm_*') { return ("PCM [{0}]" -f $codec) }
+            if ($codecProfile) { return ("{0} ({1})" -f $codec, $codecProfile) }
+            return $codec
+        }
+    }
+}
+
+function Get-SubtitleCodecDisplay {
+    param($Stream)
+
+    switch ([string]$Stream.codec_name) {
+        'subrip' { return 'SubRip (SRT) [subrip]' }
+        'ass' { return 'ASS [ass]' }
+        'ssa' { return 'SSA [ssa]' }
+        'mov_text' { return 'mov_text [mov_text]' }
+        'webvtt' { return 'WebVTT [webvtt]' }
+        'hdmv_pgs_subtitle' { return 'PGS/HDMV [hdmv_pgs_subtitle]' }
+        'dvd_subtitle' { return 'DVD VobSub [dvd_subtitle]' }
+        'dvb_subtitle' { return 'DVB [dvb_subtitle]' }
+        default { return [string]$Stream.codec_name }
+    }
+}
+
+function Get-DispositionFlags {
+    param($Stream)
+
+    $flags = @()
+    if ($Stream.disposition) {
+        if ($Stream.disposition.default -eq 1) { $flags += 'default' }
+        if ($Stream.disposition.forced -eq 1) { $flags += 'forced' }
+        if ($Stream.disposition.comment -eq 1) { $flags += 'comment' }
+    }
+    return ($flags -join ', ')
+}
+
+function Get-BitDepth {
+    param($Video)
+
+    $raw = 0
+    if ($Video.bits_per_raw_sample -and [int]::TryParse([string]$Video.bits_per_raw_sample, [ref]$raw) -and $raw -gt 0) {
+        return $raw
+    }
+
+    $pix = [string]$Video.pix_fmt
+    if ($pix -match '(\d{2})(?:le|be)$') {
+        $bits = [int]$Matches[1]
+        if ($bits -eq 10 -or $bits -eq 12 -or $bits -eq 16) { return $bits }
+    }
+    return 8
+}
+
+function Get-ChromaFormat {
+    param($PixFmt)
+
+    $pix = [string]$PixFmt
+    if ($pix -match '420') { return '4:2:0' }
+    if ($pix -match '422') { return '4:2:2' }
+    if ($pix -match '444') { return '4:4:4' }
+    if ($pix -match '^gray') { return 'gray' }
+    return '—'
+}
+
+function Get-ColorPrimariesText {
+    param($Value)
+
+    switch ([string]$Value) {
+        'bt709' { return 'BT.709' }
+        'bt2020' { return 'BT.2020' }
+        'smpte432' { return 'DCI-P3' }
+        'smpte431' { return 'DCI-P3 (D65)' }
+        'bt470bg' { return 'BT.601 PAL' }
+        'smpte170m' { return 'BT.601 NTSC' }
+        '' { return $null }
+        default { return [string]$Value }
+    }
+}
+
+function Get-ColorTransferText {
+    param($Value)
+
+    switch ([string]$Value) {
+        'smpte2084' { return 'PQ (HDR10)' }
+        'arib-std-b67' { return 'HLG' }
+        'bt709' { return 'BT.709 (SDR)' }
+        '' { return $null }
+        default { return [string]$Value }
+    }
+}
+
+function Get-ColorSpaceText {
+    param($Value)
+
+    switch ([string]$Value) {
+        'bt2020nc' { return 'BT.2020-ncl' }
+        'bt2020c' { return 'BT.2020-c' }
+        'bt709' { return 'BT.709' }
+        '' { return $null }
+        default { return [string]$Value }
+    }
+}
+
+function Get-ColorText {
+    param($Video)
+
+    $parts = @()
+    $prim = Get-ColorPrimariesText $Video.color_primaries
+    $trc = Get-ColorTransferText $Video.color_transfer
+    $space = Get-ColorSpaceText $Video.color_space
+
+    if ($prim) { $parts += $prim }
+    if ($trc) { $parts += $trc }
+    if ($space) { $parts += $space }
+
+    if ($Video.color_range) {
+        switch ([string]$Video.color_range) {
+            'tv' { $parts += 'ограниченный диапазон' }
+            'pc' { $parts += 'полный диапазон' }
+            default { $parts += ([string]$Video.color_range) }
+        }
+    }
+
+    if ($parts.Count -eq 0) { return '—' }
+    return ($parts -join ' / ')
+}
+
+function Get-HdrMetadataText {
+    param($Video)
+
+    $parts = @()
+    $sideData = @($Video.side_data_list)
+
+    $mastering = $sideData | Where-Object { $_ -and $_.side_data_type -match 'Mastering display metadata' } | Select-Object -First 1
+    if ($mastering) {
+        $segments = @()
+        $maxLum = ConvertTo-Decimal $mastering.max_luminance
+        $minLum = ConvertTo-Decimal $mastering.min_luminance
+        if ($null -ne $maxLum) { $segments += ('макс. {0} нит' -f (Format-Number $maxLum '0.##')) }
+        if ($null -ne $minLum) { $segments += ('мин. {0} нит' -f (Format-Number $minLum '0.####')) }
+        if ($segments.Count -gt 0) {
+            $parts += ('Mastering display: ' + ($segments -join ', '))
+        }
+    }
+
+    $cll = $sideData | Where-Object { $_ -and $_.side_data_type -match 'Content light level metadata' } | Select-Object -First 1
+    if ($cll) {
+        $maxContent = ConvertTo-Decimal $cll.max_content
+        $maxAverage = ConvertTo-Decimal $cll.max_average
+        if ($null -ne $maxContent -or $null -ne $maxAverage) {
+            $parts += ('MaxCLL / MaxFALL: {0} / {1}' -f (Format-Number $maxContent '0'), (Format-Number $maxAverage '0'))
+        }
+    }
+
+    if ($parts.Count -eq 0) { return '—' }
+    return ($parts -join '; ')
+}
+
+function Get-DvProfileLabel {
+    param($Profile, $Compat)
+
+    if ($null -eq $Profile) { return $null }
+    if ([int]$Profile -eq 8 -and $null -ne $Compat) {
+        switch ([int]$Compat) {
+            1 { return '8.1' }
+            2 { return '8.2' }
+            4 { return '8.4' }
+            default { return ('8 (compat {0})' -f $Compat) }
+        }
+    }
+    return [string]$Profile
+}
+
+function Get-DvCompatText {
+    param($Compat)
+
+    if ($null -eq $Compat) { return '—' }
+    switch ([int]$Compat) {
+        0 { return '0 (нет HDR10 fallback)' }
+        1 { return '1 (HDR10)' }
+        2 { return '2 (SDR)' }
+        4 { return '4 (HLG)' }
+        default { return [string]$Compat }
+    }
+}
+
+function Get-DvInfo {
+    param($Probe, $Video, [string]$File)
+
+    $side = @($Video.side_data_list | Where-Object {
+        $_ -and ($_.side_data_type -match 'DOVI' -or $_.PSObject.Properties.Name -contains 'dv_profile')
+    }) | Select-Object -First 1
+
+    if ($side) {
+        $dvProfile = if ($null -ne $side.dv_profile) { [int]$side.dv_profile } else { $null }
+        $compat = Get-ObjectFlagValue $side 'dv_bl_signal_compatibility_id'
+        return [pscustomobject]@{
+            HasDv        = $true
+            Profile      = $dvProfile
+            ProfileLabel = Get-DvProfileLabel $dvProfile $compat
+            Level        = if ($null -ne $side.dv_level) { [int]$side.dv_level } else { $null }
+            BlPresent    = Get-ObjectFlagValue $side 'bl_present_flag'
+            ElPresent    = Get-ObjectFlagValue $side 'el_present_flag'
+            RpuPresent   = Get-ObjectFlagValue $side 'rpu_present_flag'
+            BlCompat     = $compat
+            Source       = 'side_data (DOVI configuration record)'
+        }
+    }
+
+    if ($Video.codec_name -eq 'hevc' -and $script:DoviTool) {
+        $rpu = Join-Path ([IO.Path]::GetTempPath()) ('rpu_' + [guid]::NewGuid().ToString('N') + '.bin')
+        try {
+            $extract = Invoke-Capture -Exe $script:DoviTool -Arguments @(
+                'extract-rpu', '-l', '1', '-i', $File, '-o', $rpu
+            )
+            if ($extract.ExitCode -eq 0 -and (Test-Path -LiteralPath $rpu)) {
+                $info = Invoke-Capture -Exe $script:DoviTool -Arguments @('info', '-s', '-i', $rpu)
+                if ($info.Output -match 'Profile:\s*(\d+)') {
+                    $dvProfile = [int]$Matches[1]
+                    return [pscustomobject]@{
+                        HasDv        = $true
+                        Profile      = $dvProfile
+                        ProfileLabel = Get-DvProfileLabel $dvProfile $null
+                        Level        = $null
+                        BlPresent    = $null
+                        ElPresent    = $null
+                        RpuPresent   = $null
+                        BlCompat     = $null
+                        Source       = 'dovi_tool (RPU)'
+                    }
+                }
+            }
+        } finally {
+            if (Test-Path -LiteralPath $rpu) {
+                Remove-Item -LiteralPath $rpu -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        HasDv        = $false
+        Profile      = $null
+        ProfileLabel = $null
+        Level        = $null
+        BlPresent    = $null
+        ElPresent    = $null
+        RpuPresent   = $null
+        BlCompat     = $null
+        Source       = '—'
+    }
+}
+
+function Get-LgVideoVerdict {
+    param($DvInfo)
+
+    if (-not $DvInfo.HasDv) {
+        return 'без Dolby Vision — обычный remux в MP4 (HDR10/SDR)'
+    }
+    if ($null -eq $DvInfo.Profile) {
+        return 'Dolby Vision обнаружен, но профиль не определён'
+    }
+
+    switch ([int]$DvInfo.Profile) {
+        5 { return 'OK — прямой remux в MP4 (Profile 5 поддерживается LG)' }
+        7 { return 'НЕ поддерживается напрямую — требуется конвертация Profile 7 → 8.1 (dovi_tool)' }
+        8 { return ('OK — прямой remux в MP4 (Profile {0} поддерживается LG)' -f $DvInfo.ProfileLabel) }
+        default { return ('Profile {0} — совместимость с LG не гарантирована' -f $DvInfo.Profile) }
+    }
+}
+
+function Get-ContainerDisplay {
+    param($FormatName)
+
+    $name = [string]$FormatName
+    if ($name -like 'matroska*') { return 'Matroska (MKV)' }
+    if ($name -like '*mp4*') { return 'MP4' }
+    if ($name -like 'mov*') { return 'MOV' }
+    if ($name) { return $name }
+    return '—'
+}
+
+function Get-CodecTag {
+    param($Stream)
+
+    $tag = [string]$Stream.codec_tag_string
+    if (-not $tag -or $tag -match '^\[0\]') { return '—' }
+    return $tag
+}
+
+function Get-MediaProbe {
+    param([string]$File)
+
+    $res = Invoke-Capture -Exe $script:Ffprobe -Arguments @(
+        '-v', 'error', '-print_format', 'json',
+        '-show_streams', '-show_format', '-show_chapters', '-i', $File
+    )
+
+    if ($res.ExitCode -ne 0 -or -not $res.Output) {
+        throw "ffprobe не смог прочитать файл: $File`n$($res.Output)"
+    }
+
+    return ($res.Output | ConvertFrom-Json)
+}
+
+function Get-FileInspection {
+    param([string]$FilePath)
+
+    $item = Get-Item -LiteralPath $FilePath
+    $probe = Get-MediaProbe -File $FilePath
+
+    $videoStreams = @($probe.streams | Where-Object {
+        $_.codec_type -eq 'video' -and -not ($_.disposition -and $_.disposition.attached_pic -eq 1)
+    })
+
+    $video = $videoStreams | Select-Object -First 1
+    if (-not $video) { throw 'В файле нет видеопотока.' }
+
+    $dvInfo = Get-DvInfo -Probe $probe -Video $video -File $FilePath
+
+    $videoInfo = [pscustomobject]@{
+        Index        = [int]$video.index
+        Codec        = [string]$video.codec_name
+        CodecTag     = Get-CodecTag $video
+        Width        = $video.width
+        Height       = $video.height
+        Fps          = Format-Fps $video
+        BitDepth     = Get-BitDepth $video
+        Chroma       = Get-ChromaFormat $video.pix_fmt
+        PixFmt       = [string]$video.pix_fmt
+        CodecProfile = if ($video.profile) { [string]$video.profile } else { $null }
+        Color        = Get-ColorText $video
+        Hdr10        = Get-HdrMetadataText $video
+    }
+
+    $audioInfos = @()
+    $audioOrdinal = 0
+    foreach ($stream in @($probe.streams | Where-Object { $_.codec_type -eq 'audio' })) {
+        $codec = [string]$stream.codec_name
+        $compatible = @('ac3', 'eac3', 'aac', 'mp3') -contains $codec
+        $lgAction = if ($compatible) {
+            'LG: OK — будет скопирована как есть'
+        } else {
+            ('LG: не совместимо ({0}) — будет перекодирована в E-AC-3 5.1' -f $codec)
+        }
+
+        $audioInfos += [pscustomobject]@{
+            Index       = [int]$stream.index
+            AudioIndex  = $audioOrdinal
+            Language    = Get-TagValue $stream @('language')
+            Title       = Get-TagValue $stream @('title', 'description')
+            Codec       = $codec
+            Format      = Get-CODECDisplay $stream
+            Channels    = Format-Channels $stream
+            SampleRate  = Format-SampleRate $stream.sample_rate
+            Bitrate     = Format-Bitrate (Get-StreamBitrate $stream)
+            Flags       = Get-DispositionFlags $stream
+            Compatible  = $compatible
+            LgAction    = $lgAction
+        }
+        $audioOrdinal++
+    }
+
+    $subInfos = @()
+    $subOrdinal = 0
+    foreach ($stream in @($probe.streams | Where-Object { $_.codec_type -eq 'subtitle' })) {
+        $codec = [string]$stream.codec_name
+        $compatible = @('subrip', 'ass', 'ssa', 'mov_text', 'webvtt') -contains $codec
+        $mp4Action = if ($compatible) {
+            'MP4: OK — может быть встроена как mov_text'
+        } else {
+            ('MP4: НЕ поддерживается ({0}) — только внешний SRT' -f $codec)
+        }
+
+        $subInfos += [pscustomobject]@{
+            Index      = [int]$stream.index
+            SubIndex   = $subOrdinal
+            Language   = Get-TagValue $stream @('language')
+            Title      = Get-TagValue $stream @('title', 'description')
+            Codec      = $codec
+            Format     = Get-SubtitleCodecDisplay $stream
+            Flags      = Get-DispositionFlags $stream
+            Compatible = $compatible
+            Mp4Action  = $mp4Action
+        }
+        $subOrdinal++
+    }
+
+    $attachmentStreams = @($probe.streams | Where-Object { $_.codec_type -eq 'attachment' })
+    $attachmentNames = @()
+    foreach ($att in $attachmentStreams) {
+        $name = Get-TagValue $att @('filename', 'title')
+        if (-not $name) { $name = [string]$att.codec_name }
+        if ($name) { $attachmentNames += $name }
+    }
+
+    $chapterCount = 0
+    if ($probe.chapters) { $chapterCount = @($probe.chapters).Count }
+
+    $fmt = $probe.format
+    $sizeBytes = ConvertTo-Decimal $fmt.size
+    if ($null -eq $sizeBytes -or $sizeBytes -le 0) { $sizeBytes = $item.Length }
+
+    $durationSeconds = ConvertTo-Decimal $fmt.duration
+    $bitrateBps = ConvertTo-Decimal $fmt.bit_rate
+    $title = Get-TagValue $fmt @('title')
+
+    $warnings = @()
+    if ($dvInfo.HasDv) {
+        if ($null -eq $dvInfo.Profile) {
+            $warnings += 'профиль Dolby Vision не определён'
+        } elseif ($dvInfo.Profile -eq 7) {
+            $warnings += 'требуется P7 → P8.1'
+        } elseif ($dvInfo.Profile -ne 5 -and $dvInfo.Profile -ne 8) {
+            $warnings += ('профиль DV {0} не гарантирует совместимость с LG' -f $dvInfo.Profile)
+        }
+        if ($videoInfo.Codec -ne 'hevc') {
+            $warnings += ('Dolby Vision в неподдерживаемом кодеке {0}' -f $videoInfo.Codec)
+        }
+    }
+
+    $incompatibleAudio = @($audioInfos | Where-Object { -not $_.Compatible })
+    if ($incompatibleAudio.Count -gt 0) {
+        $warnings += ('аудиодорожек к перекодированию: {0}' -f $incompatibleAudio.Count)
+    }
+    if ($audioInfos.Count -eq 0) {
+        $warnings += 'нет аудиодорожек'
+    }
+
+    $unsupportedSubs = @($subInfos | Where-Object { -not $_.Compatible })
+    if ($unsupportedSubs.Count -gt 0) {
+        $warnings += ('субтитров не для MP4: {0}' -f $unsupportedSubs.Count)
+    }
+
+    return [pscustomobject]@{
+        Path                  = $FilePath
+        Container             = Get-ContainerDisplay $fmt.format_name
+        FormatName            = [string]$fmt.format_name
+        SizeBytes             = $sizeBytes
+        Size                  = Format-Size $sizeBytes
+        DurationSeconds       = $durationSeconds
+        Duration              = Format-Duration $durationSeconds
+        BitrateBps            = $bitrateBps
+        Bitrate               = Format-Bitrate $bitrateBps
+        Title                 = $title
+        Video                 = $videoInfo
+        VideoStreamCount      = $videoStreams.Count
+        DolbyVision           = $dvInfo
+        LgVerdict             = Get-LgVideoVerdict $dvInfo
+        Audios                = @($audioInfos)
+        Subtitles             = @($subInfos)
+        Chapters              = $chapterCount
+        Attachments           = @($attachmentNames)
+        Warnings              = @($warnings)
+        NeedsP7Conversion     = ($dvInfo.HasDv -and $dvInfo.Profile -eq 7)
+        HasIncompatibleAudio  = ($incompatibleAudio.Count -gt 0)
+        HasUnsupportedSubs    = ($unsupportedSubs.Count -gt 0)
+    }
+}
+
+function Format-TrackTitle {
+    param($Title)
+
+    if (-not $Title) { return '—' }
+    return ('"' + [string]$Title + '"')
+}
+
+function Format-FlagValue {
+    param($Value)
+
+    if ($null -eq $Value) { return '—' }
+    if ([int]$Value -eq 1) { return 'да' }
+    return 'нет'
+}
+
+function Show-FileInspection {
+    param($Info)
+
+    Write-Host ("Файл: {0}" -f $Info.Path)
+    Write-Host ("Контейнер: {0} | Размер: {1} | Длительность: {2} | Общий битрейт: {3}" -f `
+        $Info.Container, $Info.Size, $Info.Duration, $Info.Bitrate)
+    if ($Info.Title) { Write-Host ("Название: {0}" -f $Info.Title) }
+    Write-Host ''
+
+    $v = $Info.Video
+    Write-Host 'ВИДЕО'
+    $videoLine = "  ID {0} | {1} | тег: {2} | {3}x{4} | {5} fps | {6} бит | {7}" -f `
+        $v.Index, $v.Codec, $v.CodecTag, $v.Width, $v.Height, $v.Fps, $v.BitDepth, $v.Chroma
+    Write-Host $videoLine
+    if ($v.CodecProfile) { Write-Host ("  Профиль кодека: {0}" -f $v.CodecProfile) }
+    Write-Host ("  Цвет: {0}" -f $v.Color)
+    Write-Host ''
+
+    $dv = $Info.DolbyVision
+    if ($dv.HasDv) {
+        Write-Host '  Dolby Vision: ДА'
+        Write-Host ("    Profile:      {0}" -f $dv.ProfileLabel)
+        if ($null -ne $dv.Level) { Write-Host ("    Level:        {0}" -f $dv.Level) }
+        if ($null -ne $dv.BlPresent -or $null -ne $dv.ElPresent -or $null -ne $dv.RpuPresent) {
+            Write-Host ("    Флаги:        BL: {0}, EL: {1}, RPU: {2}" -f `
+                (Format-FlagValue $dv.BlPresent), (Format-FlagValue $dv.ElPresent), (Format-FlagValue $dv.RpuPresent))
+        }
+        Write-Host ("    BL compat:    {0}" -f (Get-DvCompatText $dv.BlCompat))
+        Write-Host ("    Источник:     {0}" -f $dv.Source)
+    } else {
+        Write-Host '  Dolby Vision: НЕТ'
+    }
+    Write-Host ("  HDR10: {0}" -f $v.Hdr10)
+    Write-Host ("  LG / MP4: {0}" -f $Info.LgVerdict)
+    Write-Host ''
+
+    Write-Host ("АУДИО ({0})" -f $Info.Audios.Count)
+    if ($Info.Audios.Count -eq 0) {
+        Write-Host '  нет'
+    } else {
+        foreach ($a in $Info.Audios) {
+            $lang = if ($a.Language) { $a.Language } else { '—' }
+            $titleText = Format-TrackTitle $a.Title
+            $flags = if ($a.Flags) { ' | ' + $a.Flags } else { '' }
+            Write-Host ("  ID {0} (a:{1}) | {2} | {3} | {4} | {5} | {6} | {7}{8}" -f `
+                $a.Index, $a.AudioIndex, $lang, $titleText, $a.Format, $a.Channels, $a.SampleRate, $a.Bitrate, $flags)
+            Write-Host ("              {0}" -f $a.LgAction)
+            Write-Host ''
+        }
+    }
+    if ($Info.Audios.Count -eq 0) { Write-Host '' }
+
+    Write-Host ("СУБТИТРЫ ({0})" -f $Info.Subtitles.Count)
+    if ($Info.Subtitles.Count -eq 0) {
+        Write-Host '  нет'
+    } else {
+        foreach ($s in $Info.Subtitles) {
+            $lang = if ($s.Language) { $s.Language } else { '—' }
+            $titleText = Format-TrackTitle $s.Title
+            $flags = if ($s.Flags) { ' | ' + $s.Flags } else { '' }
+            Write-Host ("  ID {0} (s:{1}) | {2} | {3} | {4}{5}" -f `
+                $s.Index, $s.SubIndex, $lang, $titleText, $s.Format, $flags)
+            Write-Host ("              {0}" -f $s.Mp4Action)
+            Write-Host ''
+        }
+    }
+    if ($Info.Subtitles.Count -eq 0) { Write-Host '' }
+
+    Write-Host 'ПРОЧЕЕ'
+    $attachText = if ($Info.Attachments.Count -gt 0) {
+        ('{0} ({1})' -f $Info.Attachments.Count, ($Info.Attachments -join ', '))
+    } else {
+        '0'
+    }
+    Write-Host ("  Главы: {0} | Вложения: {1} | Видеопотоков: {2}" -f `
+        $Info.Chapters, $attachText, $Info.VideoStreamCount)
+    Write-Host ''
+
+    if ($Info.Warnings.Count -gt 0) {
+        Write-Host ("ИТОГ: {0}" -f ($Info.Warnings -join '; '))
+    } else {
+        Write-Host 'ИТОГ: критичных замечаний нет'
+    }
+}
+
+function Show-Summary {
+    param($Results)
+
+    $profile7 = 0
+    $profile8 = 0
+    $profile5 = 0
+    $otherProfile = 0
+    $noDv = 0
+    $errors = 0
+    $needP7 = 0
+    $badAudio = 0
+    $badSubs = 0
+
+    foreach ($r in $Results) {
+        if ($r.PSObject.Properties['Error']) {
+            $errors++
+            continue
+        }
+
+        if (-not $r.DolbyVision.HasDv -or $null -eq $r.DolbyVision.Profile) {
+            if ($r.DolbyVision.HasDv) { $otherProfile++ } else { $noDv++ }
+        } else {
+            switch ([int]$r.DolbyVision.Profile) {
+                7 { $profile7++ }
+                8 { $profile8++ }
+                5 { $profile5++ }
+                default { $otherProfile++ }
+            }
+        }
+
+        if ($r.NeedsP7Conversion) { $needP7++ }
+        if ($r.HasIncompatibleAudio) { $badAudio++ }
+        if ($r.HasUnsupportedSubs) { $badSubs++ }
+    }
+
+    Write-Host ("СВОДКА ({0} файл(ов))" -f $Results.Count)
+    Write-Host ("  Profile 7: {0} | Profile 8.x: {1} | Profile 5: {2} | другие: {3} | без Dolby Vision: {4} | ошибок: {5}" -f `
+        $profile7, $profile8, $profile5, $otherProfile, $noDv, $errors)
+    Write-Host ("  Требуют P7 → P8.1: {0}" -f $needP7)
+    Write-Host ("  С несовместимым аудио: {0}" -f $badAudio)
+    Write-Host ("  С неподдерживаемыми субтитрами: {0}" -f $badSubs)
+}
+
+# --- main ---
+
+$files = @()
+$seenFiles = @{}
+$pathErrors = @()
+$mediaExtensions = @('.mkv', '.mp4', '.m4v', '.mov')
+
+foreach ($rawPath in $Path) {
+    try {
+        $item = Get-Item -LiteralPath $rawPath
+    } catch {
+        $pathErrors += [pscustomobject]@{
+            Path  = $rawPath
+            Error = $_.Exception.Message
+        }
+        if (-not $Json) {
+            Write-Host ("ОШИБКА: {0}" -f $_.Exception.Message) -ForegroundColor Red
+        }
+        continue
+    }
+
+    if ($item.PSIsContainer) {
+        $gciParams = @{
+            LiteralPath = $item.FullName
+            File        = $true
+        }
+        if ($Recurse) { $gciParams['Recurse'] = $true }
+
+        $found = @(Get-ChildItem @gciParams | Where-Object {
+            $mediaExtensions -contains $_.Extension.ToLowerInvariant()
+        } | Sort-Object FullName)
+
+        foreach ($f in $found) {
+            $key = $f.FullName.ToLowerInvariant()
+            if (-not $seenFiles.ContainsKey($key)) {
+                $seenFiles[$key] = $true
+                $files += $f
+            }
+        }
+    } else {
+        $key = $item.FullName.ToLowerInvariant()
+        if (-not $seenFiles.ContainsKey($key)) {
+            $seenFiles[$key] = $true
+            $files += $item
+        }
+    }
+}
+
+if ($files.Count -eq 0 -and $pathErrors.Count -eq 0) {
+    if (-not $Json) { Write-Host 'Файлы для обработки не найдены.' }
+    exit 0
+}
+
+$results = @()
+$failCount = $pathErrors.Count
+
+foreach ($err in $pathErrors) {
+    $results += $err
+}
+
+for ($i = 0; $i -lt $files.Count; $i++) {
+    $file = $files[$i]
+    if (-not $Json) {
+        Write-Host ("[{0}/{1}] {2}" -f ($i + 1), $files.Count, $file.FullName) -ForegroundColor Cyan
+    }
+
+    try {
+        $info = Get-FileInspection -FilePath $file.FullName
+        $results += $info
+        if (-not $Json) {
+            Show-FileInspection -Info $info
+            Write-Host ''
+        }
+    } catch {
+        $failCount++
+        $errObj = [pscustomobject]@{
+            Path  = $file.FullName
+            Error = $_.Exception.Message
+        }
+        $results += $errObj
+        if (-not $Json) {
+            Write-Host ("  ОШИБКА: {0}" -f $_.Exception.Message) -ForegroundColor Red
+            Write-Host ''
+        }
+    }
+}
+
+if ($Json) {
+    try {
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    } catch {
+        # В некоторых хостах без консоли изменить кодировку нельзя
+    }
+    Write-Output (ConvertTo-Json -InputObject @($results) -Depth 12)
+} else {
+    if ($results.Count -gt 1) {
+        Show-Summary -Results $results
+    } else {
+        Write-Host ("Готово: успешно {0}, ошибок {1}." -f ($results.Count - $failCount), $failCount)
+    }
+}
+
+if ($failCount -gt 0) { exit 1 }
