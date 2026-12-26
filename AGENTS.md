@@ -1,0 +1,68 @@
+# AGENTS.md
+
+## 1. Назначение проекта
+
+Репозиторий содержит инструменты для подготовки Dolby Vision MKV к воспроизведению на телевизорах LG через MP4: исследовательские материалы и PowerShell/BAT-скрипты, использующие FFmpeg и `dovi_tool`.
+
+Основная цель — lossless-remux видео без перекодирования, с преобразованием Dolby Vision Profile 7 в Profile 8.1 и приведением аудио/субтитров к совместимому с LG webOS виду.
+
+## 2. Структура
+
+- `README.md` — обзор проекта, требования, быстрый старт и примеры запуска.
+- `docs/RESEARCH.md` — технические изыскания: профили Dolby Vision, возможности LG, флаги FFmpeg, `dovi_tool`, аудио, субтитры и ограничения.
+- `scripts/Convert-DolbyVisionMp4.ps1` — основной конвертер (PowerShell 5.1+).
+- `scripts/Convert-DV.bat` — drag-and-drop обёртка для запуска PowerShell-скрипта.
+- `AGENTS.md` — правила работы в репозитории.
+
+## 3. Runtime и зависимости
+
+- Целевая ОС: Windows 10/11.
+- PowerShell 5.1+ (совместимость с Windows PowerShell обязательна).
+- FFmpeg 9.x: нужны `ffmpeg.exe`, `ffprobe.exe`, bitstream-фильтры `dovi_rpu` и (для HDR10 fallback) `dovi_split`.
+- `dovi_tool.exe` — только для Dolby Vision Profile 7 (преобразование в Profile 8.1).
+- Внешние библиотеки и пакетные менеджеры не используются.
+
+## 4. Проверки
+
+```powershell
+# Синтаксис PowerShell-скрипта
+powershell.exe -NoProfile -Command "$null = [System.Management.Automation.Language.Parser]::ParseFile('scripts\Convert-DolbyVisionMp4.ps1', [ref]$null, [ref]$null)"
+
+# Просмотр команд без запуска конвертации
+.\scripts\Convert-DolbyVisionMp4.ps1 -Path "input.mkv" -DryRun
+
+# Проверка выходного файла
+ffprobe -v error -show_streams -of json "output_dv.mp4"
+```
+
+Для изменений логики конвертации обязательно проверять:
+
+- Profile 5/8.x: прямой remux в MP4 с тегом `dvh1` и `-strict unofficial`;
+- Profile 7: цепочка `ffmpeg -> dovi_tool -m 2 convert --discard -> ffmpeg` с `-bsf:v dovi_rpu=compression=none`;
+- аудио: копирование AC3/EAC3/AAC или перекодирование в E-AC3 не более 6 каналов;
+- экранирование путей с пробелами и кириллицей;
+- удаление временных HEVC-файлов даже при ошибке.
+
+## 5. Инварианты
+
+- Видео не перекодируется: только `-c:v copy` и изменение битстрима/метаданных Dolby Vision.
+- Profile 7 конвертируется в Profile 8.1 через `dovi_tool -m 2 convert --discard`.
+- Profile 5 не проходит через `dovi_tool` и не теряет DV-метаданные.
+- Для Dolby Vision MP4 обязательны `-strict unofficial` и тег `dvh1` (или `dvhe`).
+- Для raw HEVC после `dovi_tool` обязателен `-bsf:v dovi_rpu=compression=none`, иначе FFmpeg может не записать конфигурацию Dolby Vision в MP4.
+- Аудио для LG: AC3/EAC3/AAC можно копировать; TrueHD/DTS/FLAC и прочее перекодировать в E-AC3 5.1 (максимум 6 каналов).
+- Временные файлы создаются рядом с результатом (или в `-TempDir`) и удаляются в `finally`.
+- В репозиторий не коммитятся медиафайлы, логи, временные HEVC и секреты.
+- `.ps1` сохраняется в UTF-8 with BOM (требование Windows PowerShell 5.1 для кириллицы); `.bat` — в ASCII/CRLF.
+
+## 6. Коммиты
+
+- Всегда делать атомарные коммиты: один коммит — одно логическое изменение.
+- Префикс сообщения: `[No Issue] <описание на английском>`.
+- Не смешивать в одном коммите документацию, PowerShell-скрипт, BAT-обёртку и инфраструктуру.
+- Не выполнять `git push`, `git reset --hard`, `git clean`, force-push и переписывание истории без явного указания.
+- Не коммитить сгенерированные MP4/MKV/HEVC и временные файлы.
+
+## 7. Документация
+
+При изменении поведения скриптов обновлять `README.md`, а при изменении технических выводов или ограничений — `docs/RESEARCH.md`. Документы писать на русском языке.
