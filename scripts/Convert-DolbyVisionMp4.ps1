@@ -5,8 +5,9 @@
 .DESCRIPTION
     Выполняет lossless-remux видео без перекодирования. Для Dolby Vision Profile 7
     преобразует метаданные в Profile 8.1 через dovi_tool с отбрасыванием enhancement layer.
-    Для Profile 5 и 8.x выполняет прямой remux. Аудио AC3/EAC3/AAC копируется,
-    несовместимые дорожки (TrueHD, DTS и др.) перекодируются в E-AC3 до 5.1.
+    Для Profile 5 и 8.x выполняет прямой remux. По умолчанию в MP4 переносятся
+    все аудиодорожки: AC3/EAC3/AAC/MP3 копируются, несовместимые (TrueHD, DTS и др.)
+    перекодируются в E-AC3 до 5.1. Можно выбрать конкретные дорожки через AudioTracks.
     Поддерживает пакетную обработку папок и рекурсивный обход.
 
 .PARAMETER Path
@@ -23,16 +24,18 @@
     P7ToP81  - принудительная конвертация Profile 7 в Profile 8.1.
 
 .PARAMETER Audio
-    Режим аудио: Auto (копировать совместимое, иначе E-AC3), Eac3, Ac3, Aac или Copy.
+    Режим обработки выбранных аудиодорожек: Auto (совместимые копировать, иначе E-AC3),
+    Eac3, Ac3, Aac или Copy. При Auto режим определяется отдельно для каждой дорожки.
+
+.PARAMETER AudioTracks
+    ID (индексы потоков ffprobe) аудиодорожек, которые нужно включить в MP4.
+    По умолчанию включаются все аудиодорожки. Пример: -AudioTracks 1,2,5.
 
 .PARAMETER AudioBitrate
     Битрейт для E-AC3 в кбит/с. По умолчанию 768.
 
 .PARAMETER VideoTag
     Тег видеопотока HEVC для Dolby Vision: dvh1 (по умолчанию) или dvhe.
-
-.PARAMETER PreferCompatibleAudio
-    Выбрать первую совместимую аудиодорожку AC3/EAC3/AAC/MP3 вместо первой аудиодорожки.
 
 .PARAMETER EmbedTextSubs
     Встроить первые текстовые субтитры (SRT/ASS/SSA/WebVTT) в MP4 как mov_text.
@@ -63,6 +66,11 @@
     и встроит первые текстовые субтитры.
 
 .EXAMPLE
+    .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv" -AudioTracks 1,3 -Audio Copy
+
+    Включит в MP4 только аудиодорожки с ID 1 и 3 и скопирует их без перекодирования.
+
+.EXAMPLE
     .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv" -DryRun
 
     Покажет команды без фактического запуска ffmpeg и dovi_tool.
@@ -85,12 +93,13 @@ param(
     [ValidateSet('Auto', 'Eac3', 'Ac3', 'Aac', 'Copy')]
     [string]$Audio = 'Auto',
 
+    [string[]]$AudioTracks,
+
     [int]$AudioBitrate = 768,
 
     [ValidateSet('dvh1', 'dvhe')]
     [string]$VideoTag = 'dvh1',
 
-    [switch]$PreferCompatibleAudio,
     [switch]$EmbedTextSubs,
     [switch]$Recurse,
     [switch]$Force,
@@ -227,22 +236,6 @@ function Test-BsfAvailable {
     return (($res.Output -split "`r?`n") -contains $Name)
 }
 
-function Select-AudioStream {
-    param($Probe, [switch]$PreferCompatible)
-
-    $audios = @($Probe.streams | Where-Object { $_.codec_type -eq 'audio' })
-    if ($audios.Count -eq 0) { return $null }
-
-    if ($PreferCompatible) {
-        $compat = $audios |
-            Where-Object { @('ac3', 'eac3', 'aac', 'mp3') -contains $_.codec_name } |
-            Select-Object -First 1
-        if ($compat) { return $compat }
-    }
-
-    return $audios[0]
-}
-
 function Convert-OneFile {
     param([System.IO.FileInfo]$File, [string]$InputRoot)
 
@@ -256,7 +249,40 @@ function Convert-OneFile {
 
     $dvProfile = Get-DvProfile -Probe $probe -Video $video -File $File.FullName
 
-    $audioStream = Select-AudioStream -Probe $probe -PreferCompatible:$PreferCompatibleAudio
+    $audioStreams = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' })
+
+    if ($AudioTracks -and $AudioTracks.Count -gt 0) {
+        $trackIds = @()
+        foreach ($raw in $AudioTracks) {
+            foreach ($token in ($raw -split '[,;\s]+')) {
+                if (-not $token) { continue }
+                $parsedId = 0
+                if (-not [int]::TryParse($token, [ref]$parsedId)) {
+                    throw "Некорректный ID аудиодорожки: $token"
+                }
+                if ($trackIds -notcontains $parsedId) { $trackIds += $parsedId }
+            }
+        }
+
+        if ($trackIds.Count -eq 0) {
+            throw 'Не указаны ID аудиодорожек для AudioTracks.'
+        }
+
+        $selected = @()
+        foreach ($trackId in $trackIds) {
+            $found = $audioStreams | Where-Object { [int]$_.index -eq $trackId } | Select-Object -First 1
+            if (-not $found) {
+                $avail = if ($audioStreams.Count -gt 0) {
+                    ($audioStreams | ForEach-Object { [string]$_.index }) -join ', '
+                } else {
+                    'нет'
+                }
+                throw "Аудиодорожка с ID $trackId не найдена. Доступные ID: $avail."
+            }
+            $selected += $found
+        }
+        $audioStreams = $selected
+    }
 
     $sub = $null
     if ($EmbedTextSubs) {
@@ -291,7 +317,13 @@ function Convert-OneFile {
     }
 
     $profText = if ($null -eq $dvProfile) { 'нет/не определён' } else { "Profile $dvProfile" }
-    $audioText = if ($audioStream) { "$($audioStream.codec_name), $($audioStream.channels) ch" } else { 'нет' }
+    $audioText = if ($audioStreams.Count -gt 0) {
+        ($audioStreams | ForEach-Object {
+            "ID $($_.index): $($_.codec_name), $($_.channels) ch"
+        }) -join '; '
+    } else {
+        'нет'
+    }
 
     Write-Host ("  Видео: {0} {1}x{2}, DV: {3}; аудио: {4}" -f `
         $video.codec_name, $video.width, $video.height, $profText, $audioText)
@@ -394,40 +426,57 @@ function Convert-OneFile {
 
         $ffArgs += @('-map', $videoMap)
 
-        if ($audioStream) {
-            $ffArgs += @('-map', ('{0}:{1}' -f $otherInput, $audioStream.index))
+        if ($audioStreams.Count -gt 0) {
+            $audioPos = 0
+            foreach ($audioStream in $audioStreams) {
+                $ffArgs += @('-map', ('{0}:{1}' -f $otherInput, $audioStream.index))
 
-            $audioAction = $Audio
-            if ($Audio -eq 'Auto') {
-                if (@('ac3', 'eac3', 'aac', 'mp3') -contains $audioStream.codec_name) {
-                    $audioAction = 'Copy'
+                $audioAction = $Audio
+                if ($Audio -eq 'Auto') {
+                    if (@('ac3', 'eac3', 'aac', 'mp3') -contains $audioStream.codec_name) {
+                        $audioAction = 'Copy'
+                    } else {
+                        $audioAction = 'Eac3'
+                    }
+                }
+
+                if ($audioAction -eq 'Copy') {
+                    $ffArgs += @(('-c:a:{0}' -f $audioPos), 'copy')
+
+                    if (@('ac3', 'eac3', 'aac', 'mp3') -notcontains $audioStream.codec_name) {
+                        Write-Warning "Аудио ID $($audioStream.index) ($($audioStream.codec_name)) копируется как есть — LG может его не воспроизвести."
+                    }
                 } else {
-                    $audioAction = 'Eac3'
-                }
-            }
+                    $channels = 2
+                    if ($audioStream.channels) { $channels = [Math]::Min([int]$audioStream.channels, 6) }
+                    if ($channels -lt 1) { $channels = 2 }
 
-            if ($audioAction -eq 'Copy') {
-                $ffArgs += @('-c:a', 'copy')
-
-                if (@('ac3', 'eac3', 'aac', 'mp3') -notcontains $audioStream.codec_name) {
-                    Write-Warning "Аудио $($audioStream.codec_name) копируется как есть — LG может его не воспроизвести."
+                    switch ($audioAction.ToLower()) {
+                        'eac3' {
+                            $ffArgs += @(
+                                ('-c:a:{0}' -f $audioPos), 'eac3',
+                                ('-b:a:{0}' -f $audioPos), ("{0}k" -f $AudioBitrate),
+                                ('-ac:a:{0}' -f $audioPos), "$channels"
+                            )
+                        }
+                        'ac3' {
+                            $ffArgs += @(
+                                ('-c:a:{0}' -f $audioPos), 'ac3',
+                                ('-b:a:{0}' -f $audioPos), '640k',
+                                ('-ac:a:{0}' -f $audioPos), "$channels"
+                            )
+                        }
+                        'aac' {
+                            $ffArgs += @(
+                                ('-c:a:{0}' -f $audioPos), 'aac',
+                                ('-b:a:{0}' -f $audioPos), '384k',
+                                ('-ac:a:{0}' -f $audioPos), "$channels"
+                            )
+                        }
+                    }
                 }
-            } else {
-                $channels = 2
-                if ($audioStream.channels) { $channels = [Math]::Min([int]$audioStream.channels, 6) }
-                if ($channels -lt 1) { $channels = 2 }
 
-                switch ($audioAction.ToLower()) {
-                    'eac3' {
-                        $ffArgs += @('-c:a', 'eac3', '-b:a', ("{0}k" -f $AudioBitrate), '-ac', "$channels")
-                    }
-                    'ac3' {
-                        $ffArgs += @('-c:a', 'ac3', '-b:a', '640k', '-ac', "$channels")
-                    }
-                    'aac' {
-                        $ffArgs += @('-c:a', 'aac', '-b:a', '384k', '-ac', "$channels")
-                    }
-                }
+                $audioPos++
             }
         } else {
             $ffArgs += @('-an')
