@@ -37,6 +37,8 @@
     Требования: Windows PowerShell 5.1+, FFprobe из состава FFmpeg 9.x.
     dovi_tool.exe опционален и нужен только для fallback-определения профиля DV
     при отсутствии DOVI configuration record. Скрипт сохраняется в UTF-8 with BOM.
+    При запуске из cmd.exe указывайте -File перед путём к скрипту, чтобы кавычки
+    в путях с пробелами не терялись: powershell.exe -File .\Get-DolbyVisionInfo.ps1 -Path "...".
 #>
 
 [CmdletBinding()]
