@@ -92,6 +92,10 @@ ffprobe -v error -show_streams -of json "movie_dv.mp4"
 - HDR10 fallback для Profile 7/8.1 описан в [`docs/RESEARCH.md`](docs/RESEARCH.md); для Profile 5 он не подходит.
 - Видео никогда не перекодируется. Полное перекодирование в HDR10/SDR требуется только для несовместимых источников и описано как отдельный тяжёлый вариант.
 
+## Разработка
+
+Работы по GitHub Issue ведутся в отдельной ветке вида `feature/IssueN`, где `N` — номер Issue.
+
 ## Структура репозитория
 
 ```text
