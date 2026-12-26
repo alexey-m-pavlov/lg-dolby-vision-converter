@@ -112,7 +112,7 @@ ffprobe -v error -show_streams -of json "movie_dv.mp4"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisionInfo.ps1" -Path "D:\Movies\movie.mkv"
 ```
 
-Также можно перетащить MKV/MP4-файл или папку на `scripts\Get-DolbyVisionInfo.bat`.
+Также можно перетащить MKV/MP4-файл или папку на `scripts\Get-DV.bat`.
 
 ## Ограничения
 
@@ -138,5 +138,5 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisi
     ├── Convert-DolbyVisionMp4.ps1
     ├── Convert-DV.bat
     ├── Get-DolbyVisionInfo.ps1
-    └── Get-DolbyVisionInfo.bat
+    └── Get-DV.bat
 ```
