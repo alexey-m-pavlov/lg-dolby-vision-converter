@@ -10,7 +10,6 @@ if "%~1"=="" (
 powershell.exe -NoProfile -ExecutionPolicy Bypass ^
   -File "%~dp0Convert-DolbyVisionMp4.ps1" ^
   -Path "%~1" ^
-  -EmbedTextSubs ^
   -Force
 
 set "RC=%ERRORLEVEL%"
