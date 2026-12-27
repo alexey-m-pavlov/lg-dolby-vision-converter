@@ -163,6 +163,7 @@ if (-not $isDotSourced) {
     $script:DoviTool = Resolve-Tool 'dovi_tool' -Optional
 }
 
+# Форматирование команды для сообщений об ошибках и DryRun
 function Format-CommandLine {
     param([string]$Exe, [string[]]$Arguments)
 
@@ -172,6 +173,7 @@ function Format-CommandLine {
     return ('"{0}" {1}' -f $Exe, ($parts -join ' '))
 }
 
+# Разбор первой строки вывода инструмента с номером версии
 function Parse-ToolVersion {
     param([string]$Text)
 
@@ -193,6 +195,7 @@ function Parse-ToolVersion {
     return $null
 }
 
+# Проверка наличия имени в построчном списке ffmpeg (-bsfs/-encoders)
 function Test-ListContainsName {
     param([string]$Output, [string]$Name)
 
@@ -206,6 +209,7 @@ function Test-ListContainsName {
     return $false
 }
 
+# Создание строки результата preflight-проверки
 function New-PreflightCheck {
     param(
         [string]$Name,
@@ -222,6 +226,7 @@ function New-PreflightCheck {
     }
 }
 
+# Проверка окружения: версии, BSF, энкодеры и dovi_tool
 function Get-PreflightResult {
     param(
         [string]$FfmpegPath,
@@ -347,6 +352,7 @@ function Get-PreflightResult {
     }
 }
 
+# Вывод таблицы preflight-проверки и итогового статуса
 function Show-PreflightResult {
     param($Result)
 
@@ -386,6 +392,7 @@ function Show-PreflightResult {
     }
 }
 
+# Запуск внешней команды с выводом в консоль и проверкой кода возврата
 function Invoke-Native {
     param([string]$Exe, [string[]]$Arguments)
 
@@ -403,6 +410,7 @@ function Invoke-Native {
     }
 }
 
+# Проверка доступности bitstream-фильтра ffmpeg
 function Test-BsfAvailable {
     param([string]$Name)
 
@@ -411,6 +419,7 @@ function Test-BsfAvailable {
     return (($res.Output -split "`r?`n") -contains $Name)
 }
 
+# Разбор и валидация списка ID дорожек из аргументов
 function Get-TrackIdList {
     param(
         [string[]]$Values,
@@ -434,6 +443,7 @@ function Get-TrackIdList {
     return $ids
 }
 
+# Человекочитаемое название кодека субтитров
 function Get-SubtitleCodecLabel {
     param([string]$Codec)
 
@@ -445,6 +455,7 @@ function Get-SubtitleCodecLabel {
     }
 }
 
+# Форматирование размера в GiB/MiB/KiB
 function Format-ByteSize {
     param([long]$Bytes)
 
@@ -457,6 +468,7 @@ function Format-ByteSize {
     return [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:N2} KiB', ($Bytes / 1KB))
 }
 
+# Определение свободного места на диске для пути
 function Get-FreeSpaceBytes {
     param([string]$Path)
 
@@ -477,6 +489,7 @@ function Get-FreeSpaceBytes {
     }
 }
 
+# Проверка достаточности свободного места с понятной ошибкой
 function Assert-FreeSpace {
     param(
         [string]$Path,
@@ -495,6 +508,7 @@ function Assert-FreeSpace {
     }
 }
 
+# Очистка осиротевших временных каталогов .dovi_tmp_*
 function Remove-OrphanedTempDirs {
     param(
         [string[]]$Roots,
@@ -536,6 +550,7 @@ function Remove-OrphanedTempDirs {
     return $removed
 }
 
+# Разбор частоты кадров в виде дроби или числа
 function Parse-FrameRate {
     param([string]$Value)
 
@@ -560,6 +575,7 @@ function Parse-FrameRate {
     return ($num / $den)
 }
 
+# Определение VFR-источника по avg_frame_rate и r_frame_rate
 function Test-VfrVideo {
     param($Video)
 
@@ -570,6 +586,7 @@ function Test-VfrVideo {
     return (([Math]::Abs($avg - $r) / $r) -gt 0.005)
 }
 
+# Пост-проверка выходного MP4 по данным ffprobe
 function Test-OutputResult {
     param(
         [string]$File,
@@ -668,6 +685,7 @@ function Test-OutputResult {
     }
 }
 
+# Конвертация одного MKV в MP4 с выбором дорожек и проверкой
 function Convert-OneFile {
     param([System.IO.FileInfo]$File, [string]$InputRoot)
 

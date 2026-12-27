@@ -107,6 +107,7 @@ function ConvertTo-Decimal {
     return $null
 }
 
+# Форматирование числа с инвариантной культурой
 function Format-Number {
     param($Value, [string]$Format = '0.##')
 
@@ -115,6 +116,7 @@ function Format-Number {
     return $num.ToString($Format, [Globalization.CultureInfo]::InvariantCulture)
 }
 
+# Форматирование размера файла
 function Format-Size {
     param($Bytes)
 
@@ -132,6 +134,7 @@ function Format-Size {
     return [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:0.##} {1}', $num, $units[$idx])
 }
 
+# Форматирование длительности в часы/минуты/секунды
 function Format-Duration {
     param($Seconds)
 
@@ -145,6 +148,7 @@ function Format-Duration {
     return ('{0:00}:{1:00}' -f $ts.Minutes, $ts.Seconds)
 }
 
+# Форматирование битрейта в Мбит/с или кбит/с
 function Format-Bitrate {
     param($BitsPerSecond)
 
@@ -156,6 +160,7 @@ function Format-Bitrate {
     return [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:0} кбит/с', ($num / 1000))
 }
 
+# Форматирование частоты дискретизации аудио
 function Format-SampleRate {
     param($Rate)
 
@@ -165,6 +170,7 @@ function Format-SampleRate {
     return [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:0.#} кГц', ($num / 1000))
 }
 
+# Форматирование частоты кадров видео
 function Format-Fps {
     param($Stream)
 
@@ -177,6 +183,7 @@ function Format-Fps {
     return '—'
 }
 
+# Форматирование каналов аудио
 function Format-Channels {
     param($Stream)
 
@@ -189,6 +196,7 @@ function Format-Channels {
     return '—'
 }
 
+# Поиск значения тега без учёта регистра
 function Get-TagValue {
     param($Object, [string[]]$Names)
 
@@ -214,6 +222,7 @@ function Get-TagValue {
     return $null
 }
 
+# Получение битрейта потока из поля или тегов
 function Get-StreamBitrate {
     param($Stream)
 
@@ -234,6 +243,7 @@ function Get-StreamBitrate {
     return $null
 }
 
+# Человекочитаемое описание аудиокодека
 function Get-CODECDisplay {
     param($Stream)
 
@@ -262,6 +272,7 @@ function Get-CODECDisplay {
     }
 }
 
+# Человекочитаемое описание кодека субтитров
 function Get-SubtitleCodecDisplay {
     param($Stream)
 
@@ -278,6 +289,7 @@ function Get-SubtitleCodecDisplay {
     }
 }
 
+# Формирование списка флагов disposition
 function Get-DispositionFlags {
     param($Stream)
 
@@ -290,6 +302,7 @@ function Get-DispositionFlags {
     return ($flags -join ', ')
 }
 
+# Определение битности видео из пиксельного формата
 function Get-BitDepth {
     param($Video)
 
@@ -306,6 +319,7 @@ function Get-BitDepth {
     return 8
 }
 
+# Определение цветовой субдискретизации видео
 function Get-ChromaFormat {
     param($PixFmt)
 
@@ -317,6 +331,7 @@ function Get-ChromaFormat {
     return '—'
 }
 
+# Расшифровка цветовых primaries
 function Get-ColorPrimariesText {
     param($Value)
 
@@ -332,6 +347,7 @@ function Get-ColorPrimariesText {
     }
 }
 
+# Расшифровка transfer characteristics
 function Get-ColorTransferText {
     param($Value)
 
@@ -344,6 +360,7 @@ function Get-ColorTransferText {
     }
 }
 
+# Расшифровка цветового пространства
 function Get-ColorSpaceText {
     param($Value)
 
@@ -356,6 +373,7 @@ function Get-ColorSpaceText {
     }
 }
 
+# Сборка текстового описания цвета и HDR
 function Get-ColorText {
     param($Video)
 
@@ -380,6 +398,7 @@ function Get-ColorText {
     return ($parts -join ' / ')
 }
 
+# Форматирование метаданных HDR10: mastering display и MaxCLL/MaxFALL
 function Get-HdrMetadataText {
     param($Video)
 
@@ -411,6 +430,7 @@ function Get-HdrMetadataText {
     return ($parts -join '; ')
 }
 
+# Расшифровка compatibility ID профиля Dolby Vision
 function Get-DvCompatText {
     param($Compat)
 
@@ -514,6 +534,7 @@ function Get-LgRemuxVerdict {
     return ('Profile {0} поддерживается LG — требуется MP4 с тегом dvh1/dvhe и DOVI config' -f $label)
 }
 
+# Отображаемое название контейнера
 function Get-ContainerDisplay {
     param($FormatName)
 
@@ -525,6 +546,7 @@ function Get-ContainerDisplay {
     return '—'
 }
 
+# Тег видеокодека без служебного значения [0]
 function Get-CodecTag {
     param($Stream)
 
@@ -533,6 +555,7 @@ function Get-CodecTag {
     return $tag
 }
 
+# Сбор полной информации о файле через ffprobe и dovi_tool
 function Get-FileInspection {
     param([string]$FilePath)
 
@@ -713,6 +736,7 @@ function Get-FileInspection {
     }
 }
 
+# Форматирование названия дорожки
 function Format-TrackTitle {
     param($Title)
 
@@ -720,6 +744,7 @@ function Format-TrackTitle {
     return ('"' + [string]$Title + '"')
 }
 
+# Форматирование булева флага дорожки
 function Format-FlagValue {
     param($Value)
 

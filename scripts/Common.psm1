@@ -116,6 +116,7 @@ function Get-MediaProbe {
     return ($res.Output | ConvertFrom-Json)
 }
 
+# Чтение целочисленного флага из свойства объекта ffprobe
 function Get-ObjectFlagValue {
     param($Object, [string]$Name)
 
@@ -135,6 +136,7 @@ function Get-DvSideData {
     }) | Select-Object -First 1
 }
 
+# Подпись профиля Dolby Vision (например, 8.1 для Profile 8 + HDR10)
 function Get-DvProfileLabel {
     param($Profile, $Compat)
 
