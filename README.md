@@ -16,13 +16,16 @@
 ## Требования
 
 - Windows 10/11, Windows PowerShell 5.1+.
-- **FFmpeg 9.x** (`ffmpeg.exe` и `ffprobe.exe` в `PATH`) — нужны bitstream-фильтры `dovi_rpu` и `dovi_split`.
+- **FFmpeg 9.x** (`ffmpeg.exe` и `ffprobe.exe` в `PATH`) — нужны bitstream-фильтры `dovi_rpu` и `dovi_split`, а также энкодеры `eac3`, `ac3`, `aac`.
 - **`dovi_tool.exe`** — только для файлов с Dolby Vision Profile 7. Скачать Windows-сборку можно из [GitHub Releases](https://github.com/quietvoid/dovi_tool/releases). Положите `dovi_tool.exe` рядом со скриптом или добавьте в `PATH`.
 - Свободное место на диске для временного HEVC при конвертации Profile 7 (около двух размеров исходного файла: `source.hevc` + `p81.hevc`). Перед извлечением скрипт проверяет свободное место и при нехватке завершает обработку файла с ошибкой, указывая требуемый и доступный объём.
 
 ## Быстрый старт
 
 ```powershell
+# Проверить окружение без обработки файлов
+.\scripts\Convert-DolbyVisionMp4.ps1 -SelfCheck
+
 # Один файл, автоматический режим
 .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv"
 
@@ -60,6 +63,42 @@
 | `-SkipVerify` | выкл. | Отключить пост-проверку выходного MP4 через `ffprobe`. |
 | `-TempDir` | папка результата | Куда складывать временные HEVC-файлы. |
 | `-CleanTemp` | выкл. | Удалить все осиротевшие каталоги `.dovi_tmp_*` в папках временных файлов до начала конвертации, включая свежие. Без флага при старте удаляются только каталоги старше 24 часов. |
+| `-SelfCheck` | выкл. | Показать таблицу проверок окружения и итоговый статус без обработки файлов. |
+
+## Проверка окружения
+
+Перед обработкой файлов скрипт выполняет общий preflight и при отсутствии обязательного компонента завершается с ошибкой до начала конвертации. Проверяются:
+
+- наличие и версия `ffmpeg` и `ffprobe` (требуется 9.x);
+- bitstream-фильтры `dovi_rpu` и `dovi_split`;
+- энкодеры `eac3`, `ac3`, `aac`;
+- наличие и версия `dovi_tool` (предупреждение, если его нет: он нужен только для Profile 7).
+
+Для диагностики без конвертации используйте `-SelfCheck`:
+
+```powershell
+.\scripts\Convert-DolbyVisionMp4.ps1 -SelfCheck
+```
+
+Пример вывода:
+
+```text
+Проверка окружения:
+Компонент          Статус Детали
+------------------ ------ ----------------------------------------------
+ffmpeg             OK     9.1 (C:\Tools\ffmpeg\bin\ffmpeg.exe)
+ffprobe            OK     9.1 (C:\Tools\ffmpeg\bin\ffprobe.exe)
+BSF dovi_rpu       OK     доступен
+BSF dovi_split     OK     доступен
+Энкодер eac3       OK     доступен
+Энкодер ac3        OK     доступен
+Энкодер aac        OK     доступен
+dovi_tool          OK     2.3.5 (C:\Tools\dovi_tool.exe)
+
+Итог: OK — все обязательные компоненты доступны.
+```
+
+При отсутствии обязательного компонента строка получает статус `FAIL`, в итоге выводится `FAIL`, а код возврата равен `1` (в том числе при обычной конвертации). Предупреждение `WARN` (например, отсутствие `dovi_tool`) не блокирует обработку Profile 5/8.x и не меняет успешный код возврата.
 
 ## Режимы работы
 
@@ -162,7 +201,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisi
 
 Заголовок Issue и Pull Request должен быть на английском языке, а тело (описание) — на русском языке.
 
-Тесты вспомогательных функций (проверка места, очистка `.dovi_tmp_*`, разбор частоты кадров и VFR):
+Тесты вспомогательных функций (проверка места, очистка `.dovi_tmp_*`, разбор частоты кадров и VFR, preflight и разбор версий):
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-ConvertHelpers.ps1

@@ -14,7 +14,7 @@
 - `scripts/Convert-DV.bat` — drag-and-drop обёртка для запуска PowerShell-скрипта.
 - `scripts/Get-DolbyVisionInfo.ps1` — read-only инспектор DV/аудио/субтитров (текст и JSON).
 - `scripts/Get-DV.bat` — drag-and-drop обёртка для инспектора.
-- `tests/Test-ConvertHelpers.ps1` — тесты вспомогательных функций конвертера (место на диске, очистка `.dovi_tmp_*`, VFR).
+- `tests/Test-ConvertHelpers.ps1` — тесты вспомогательных функций конвертера (место на диске, очистка `.dovi_tmp_*`, VFR, preflight и разбор версий).
 - `AGENTS.md` — правила работы в репозитории.
 
 ## 3. Runtime и зависимости
@@ -33,6 +33,9 @@ powershell.exe -NoProfile -Command "$null = [System.Management.Automation.Langua
 
 # Синтаксис инспектора
 powershell.exe -NoProfile -Command "$null = [System.Management.Automation.Language.Parser]::ParseFile('scripts\Get-DolbyVisionInfo.ps1', [ref]$null, [ref]$null)"
+
+# Диагностика окружения без конвертации
+.\scripts\Convert-DolbyVisionMp4.ps1 -SelfCheck
 
 # Просмотр команд без запуска конвертации
 .\scripts\Convert-DolbyVisionMp4.ps1 -Path "input.mkv" -DryRun
