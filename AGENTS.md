@@ -17,7 +17,8 @@
 - `tests/Run-AllTests.ps1` — запуск всех тестов одной командой.
 - `tests/Test-ConvertHelpers.ps1` — тесты вспомогательных функций конвертера (место на диске, очистка `.dovi_tmp_*`, VFR, preflight и разбор версий).
 - `tests/Test-InspectorHelpers.ps1` — тесты вспомогательных функций инспектора.
-- `tests/Test-FileEncodings.ps1` — проверка кодировок и переводов строк репозитория (`.ps1` — UTF-8 with BOM, `.bat`/`.cmd` — ASCII/CRLF).
+- `tests/Test-FileEncodings.ps1` — проверка кодировок и переводов строк репозитория (`.ps1` — UTF-8 with BOM/CRLF, `.bat`/`.cmd` — ASCII/CRLF).
+- `.gitattributes`, `.editorconfig` — правила окончаний строк, кодировок и отступов; `LICENSE` — лицензия MIT.
 - `tests/Test-SyntheticMedia.ps1` — интеграционные тесты на синтетических медиафайлах (`ffmpeg lavfi`), создаёт и удаляет временные файлы самостоятельно.
 - `tests/mocks/` — моки `ffprobe`, `dovi_tool` и `ffmpeg` для DV-сценариев.
 - `AGENTS.md` — правила работы в репозитории.
@@ -88,7 +89,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMe
 - `source.hevc` удаляется сразу после успешного `dovi_tool`; временный каталог — в `finally`.
 - Для VFR-источников (`avg_frame_rate` != `r_frame_rate`) выводится предупреждение о возможном расхождении таймстемпов из-за raw HEVC и `-framerate`.
 - В репозиторий не коммитятся медиафайлы, логи, временные HEVC и секреты.
-- `.ps1` сохраняется в UTF-8 with BOM (требование Windows PowerShell 5.1 для кириллицы); `.bat` и `.cmd` — в ASCII/CRLF.
+- `.ps1` сохраняется в UTF-8 with BOM и CRLF (требование Windows PowerShell 5.1 для кириллицы); `.bat` и `.cmd` — в ASCII/CRLF. Правила заданы в `.gitattributes` и `.editorconfig`, проверяются `tests/Test-FileEncodings.ps1`.
 - CI (`.github/workflows/ci.yml`) на `windows-latest` проверяет синтаксис `.ps1` через PowerShell 5.1 Parser, кодировки файлов и запускает все тесты на `push` и `pull_request`.
 
 ## 6. Коммиты и ветки

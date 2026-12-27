@@ -205,11 +205,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisi
 - VFR-источники: при сборке из raw HEVC с `-framerate` возможны расхождения таймстемпов и рассинхронизация; скрипт выводит предупреждение, если `avg_frame_rate` и `r_frame_rate` различаются.
 - Видео никогда не перекодируется. Полное перекодирование в HDR10/SDR требуется только для несовместимых источников и описано как отдельный тяжёлый вариант.
 
+## Лицензия
+
+Проект распространяется под лицензией [MIT](LICENSE).
+
 ## Разработка
 
 Работы по GitHub Issue ведутся в отдельной ветке вида `feature/IssueN`, где `N` — номер Issue.
 
 Заголовок Issue и Pull Request должен быть на английском языке, а тело (описание) — на русском языке.
+
+Форматирование, отступы и окончания строк заданы в [`.editorconfig`](.editorconfig) и [`.gitattributes`](.gitattributes): `.ps1` — UTF-8 with BOM/CRLF, `.bat` и `.cmd` — ASCII/CRLF, остальные текстовые файлы — UTF-8/LF.
 
 Все тесты запускаются одной командой (Windows PowerShell 5.1+, FFmpeg 9.x в `PATH`):
 
@@ -232,7 +238,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMe
 
 `Test-SyntheticMedia.ps1` сам создаёт через `ffmpeg lavfi` временные MKV с несколькими аудиодорожками и текстовыми субтитрами и проверяет: конвертацию совместимого и несовместимого аудио, перенос субтитров, файл без Dolby Vision, `-DryRun`, `-AudioTracks`, JSON-вывод инспектора, пути с пробелами и кириллицей, неверные ID и ошибки чтения. DV-сценарии Profile 7/8 проверяются через моки `ffprobe`, `dovi_tool` и `ffmpeg` из `tests/mocks/`. Временные файлы удаляются автоматически; сгенерированные медиафайлы в репозиторий не коммитятся.
 
-`Test-FileEncodings.ps1` проверяет, что все `.ps1` сохранены в UTF-8 with BOM, а `.bat` и `.cmd` — в ASCII с переводами строк CRLF:
+`Test-FileEncodings.ps1` проверяет, что все `.ps1` сохранены в UTF-8 with BOM с переводами строк CRLF, а `.bat` и `.cmd` — в ASCII с CRLF:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FileEncodings.ps1
@@ -246,10 +252,13 @@ Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) запускае
 
 ```text
 .
+├── .editorconfig
+├── .gitattributes
 ├── .github/
 │   └── workflows/
 │       └── ci.yml
 ├── AGENTS.md
+├── LICENSE
 ├── README.md
 ├── docs/
 │   └── RESEARCH.md
