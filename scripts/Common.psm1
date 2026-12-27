@@ -49,6 +49,7 @@ function Invoke-Capture {
     $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
     $psi.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
 
+    # Запуск процесса и чтение stdout/stderr без блокировки
     $proc = $null
     $timedOut = $false
     $text = ''
@@ -80,6 +81,7 @@ function Invoke-Capture {
         }
         try { $stderrTask.Wait(2000) | Out-Null } catch { }
 
+        # Код -2 означает превышение таймаута, -1 — ошибку запуска
         if ($timedOut) {
             $code = -2
         } else {
@@ -241,10 +243,12 @@ function Get-DoviRpuProfile {
         [int]$TimeoutSeconds = 0
     )
 
+    # Без dovi_tool fallback невозможен
     if (-not $DoviToolPath) {
         return [pscustomobject]@{ Profile = $null; Status = 'dovi_tool_missing' }
     }
 
+    # Извлекаем первый RPU во временный файл
     $rpu = Join-Path ([IO.Path]::GetTempPath()) ('rpu_' + [guid]::NewGuid().ToString('N') + '.bin')
     try {
         $extract = Invoke-Capture -Exe $DoviToolPath -Arguments @(
@@ -257,6 +261,7 @@ function Get-DoviRpuProfile {
             return [pscustomobject]@{ Profile = $null; Status = 'no_rpu' }
         }
 
+        # Читаем JSON-описание RPU и извлекаем профиль
         $info = Invoke-Capture -Exe $DoviToolPath -Arguments @('info', '-f', '0', '-i', $rpu) -TimeoutSeconds $TimeoutSeconds
         if ($info.TimedOut) {
             return [pscustomobject]@{ Profile = $null; Status = 'timeout' }
@@ -321,6 +326,7 @@ function Get-DvInfo {
 
     $side = Get-DvSideData -Video $Video
 
+    # Профиль из DOVI configuration record в side_data
     if ($side) {
         $dvProfile = if ($null -ne $side.dv_profile) { [int]$side.dv_profile } else { $null }
         $compat = Get-ObjectFlagValue $side 'dv_bl_signal_compatibility_id'
@@ -365,6 +371,7 @@ function Get-DvInfo {
         }
     }
 
+    # Fallback-определение профиля по первому RPU
     $fallbackStatus = ''
     $checkIncomplete = $false
 
@@ -403,6 +410,7 @@ function Get-DvInfo {
         }
     }
 
+    # Формирование результата без подтверждённого Dolby Vision
     $source = '—'
     if ($fallbackStatus -eq 'timeout') { $source = 'dovi_tool (таймаут)' }
     elseif ($fallbackStatus -eq 'disabled') { $source = '— (dovi_tool отключён)' }

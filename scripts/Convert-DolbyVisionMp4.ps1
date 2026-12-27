@@ -289,6 +289,7 @@ function Get-PreflightResult {
         if ($encRes.ExitCode -eq 0) { $encoderOutput = $encRes.Output }
     }
 
+    # Проверка bitstream-фильтров Dolby Vision в сборке ffmpeg
     $bsfChecks = @(
         @{ Name = 'BSF dovi_rpu'; Missing = 'не найден в сборке FFmpeg (нужен для Dolby Vision в MP4)' },
         @{ Name = 'BSF dovi_split'; Missing = 'не найден в сборке FFmpeg (нужен для HDR10 fallback)' }
@@ -305,6 +306,7 @@ function Get-PreflightResult {
         }
     }
 
+    # Проверка аудиоэнкодеров для перекодирования
     $encoderChecks = @(
         @{ Name = 'Энкодер eac3'; Token = 'eac3'; Missing = 'не найден в сборке FFmpeg (нужен для E-AC3)' },
         @{ Name = 'Энкодер ac3'; Token = 'ac3'; Missing = 'не найден в сборке FFmpeg (нужен для AC-3)' },
@@ -337,6 +339,7 @@ function Get-PreflightResult {
         }
     }
 
+    # Агрегация статуса, ошибок и предупреждений
     $failures = @($checks | Where-Object { $_.Status -eq 'FAIL' })
     $warnings = @($checks | Where-Object { $_.Status -eq 'WARN' })
     $status = 'OK'
@@ -363,6 +366,7 @@ function Show-PreflightResult {
     $nameWidth += 2
 
     Write-Host ''
+    # Таблица компонентов с цветовой подсветкой статуса
     Write-Host 'Проверка окружения:' -ForegroundColor Cyan
     Write-Host ("{0,-$nameWidth} {1,-6} {2}" -f 'Компонент', 'Статус', 'Детали')
     Write-Host ("{0,-$nameWidth} {1,-6} {2}" -f ('-' * $nameWidth), ('-' * 6), ('-' * 6))
@@ -377,6 +381,7 @@ function Show-PreflightResult {
     }
 
     Write-Host ''
+    # Итоговая строка по общему статусу
     switch ($Result.Status) {
         'OK' {
             Write-Host 'Итог: OK — все обязательные компоненты доступны.' -ForegroundColor Green
@@ -615,6 +620,7 @@ function Test-OutputResult {
         }
     }
 
+    # Проверка видеокодека
     $outCodec = [string]$outVideo.codec_name
     $expectedCodec = [string]$SourceVideo.codec_name
     if ($expectedCodec -eq 'hevc') {
@@ -635,6 +641,7 @@ function Test-OutputResult {
         $profile = [int]$doviSide.dv_profile
     }
 
+    # Проверка тега видео и записи DOVI configuration record
     if ($ExpectDv) {
         if (@('dvh1', 'dvhe') -notcontains $outTag) {
             $problems += ("тег видеопотока '{0}', ожидался 'dvh1' или 'dvhe'" -f $outTag)
@@ -655,6 +662,7 @@ function Test-OutputResult {
         }
     }
 
+    # Проверка количества аудио- и субтитровых дорожек
     $audioCount = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' }).Count
     if ($audioCount -ne $ExpectedAudioCount) {
         $problems += ("аудиодорожек {0}, ожидалось {1}" -f $audioCount, $ExpectedAudioCount)
@@ -665,6 +673,7 @@ function Test-OutputResult {
         $problems += ("субтитров {0}, ожидалось {1}" -f $subtitleCount, $ExpectedSubtitleCount)
     }
 
+    # Формирование итогового результата проверки
     $summaryParts = @(("видео {0}" -f $outCodec))
     if ($outTag) { $summaryParts += ("тег {0}" -f $outTag) }
     if ($ExpectDv) {
@@ -891,6 +900,7 @@ function Convert-OneFile {
         }
     }
 
+    # Временный каталог и промежуточные HEVC-файлы создаются только для Profile 7
     $tempDirCreated = $null
 
     try {
@@ -952,7 +962,7 @@ function Convert-OneFile {
             } else {
                 Invoke-Native -Exe $script:DoviTool -Arguments $doviArgs
 
-                # source.hevc больше не нужен — освобождаем место до сборки MP4
+                # Удаляем промежуточный source.hevc после dovi_tool для экономии места
                 if (Test-Path -LiteralPath $hevcIn) {
                     Remove-Item -LiteralPath $hevcIn -Force -ErrorAction SilentlyContinue
                 }
@@ -1074,6 +1084,7 @@ function Convert-OneFile {
         # Видео всегда копируем, без перекодирования
         $ffArgs += @('-c:v', 'copy')
 
+        # Выбор видеотега: dvh1/dvhe для Dolby Vision, hvc1 для обычного HEVC
         $isDv = ($null -ne $dvProfile) -or $willConvert
         $outTag = $null
 
@@ -1154,6 +1165,7 @@ function Convert-OneFile {
             }
         }
     } finally {
+        # Гарантированная очистка временного каталога
         if ($tempDirCreated -and (Test-Path -LiteralPath $tempDirCreated)) {
             Remove-Item -LiteralPath $tempDirCreated -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -1188,6 +1200,7 @@ foreach ($preflightWarning in $preflight.Warnings) {
     Write-Warning ("Проверка окружения: {0} — {1}" -f $preflightWarning.Name, $preflightWarning.Details)
 }
 
+# Определение входного файла или папки и сбор списка MKV
 $inputItem = Get-Item -LiteralPath $Path
 $inputRoot = $null
 
@@ -1227,6 +1240,7 @@ if ($cleanupRoots.Count -gt 0) {
     }
 }
 
+# Пакетная обработка файлов с подсчётом успехов и ошибок
 $ok = 0
 $fail = 0
 
@@ -1244,5 +1258,6 @@ for ($i = 0; $i -lt $files.Count; $i++) {
     }
 }
 
+# Итоговая сводка и код возврата
 Write-Host ("Готово: успешно {0}, ошибок {1}." -f $ok, $fail)
 if ($fail -gt 0) { exit 1 }

@@ -577,6 +577,7 @@ function Get-FileInspection {
         -NoDoviTool ([bool]$NoDoviTool) -DoviTimeoutSeconds $DoviTimeoutSeconds `
         -DoviToolPath $script:DoviTool
 
+    # Параметры основного видеопотока
     $videoInfo = [pscustomobject]@{
         Index        = [int]$video.index
         Codec        = [string]$video.codec_name
@@ -710,6 +711,7 @@ function Get-FileInspection {
         $warnings += ('субтитров не для MP4: {0}' -f $unsupportedSubs.Count)
     }
 
+    # Возврат полной структуры результата инспекции
     return [pscustomobject]@{
         Path                  = $FilePath
         Container             = Get-ContainerDisplay $fmt.format_name
@@ -858,6 +860,7 @@ function Show-Summary {
     $badAudio = 0
     $badSubs = 0
 
+    # Подсчёт файлов по профилям DV и типам проблем
     foreach ($r in $Results) {
         if ($r.PSObject.Properties['Error']) {
             $errors++
@@ -880,6 +883,7 @@ function Show-Summary {
         if ($r.HasUnsupportedSubs) { $badSubs++ }
     }
 
+    # Вывод агрегированной сводки
     Write-Host ("СВОДКА ({0} файл(ов))" -f $Results.Count)
     Write-Host ("  Profile 7: {0} | Profile 8.x: {1} | Profile 5: {2} | другие: {3} | без Dolby Vision: {4} | ошибок: {5}" -f `
         $profile7, $profile8, $profile5, $otherProfile, $noDv, $errors)
@@ -943,6 +947,7 @@ if ($files.Count -eq 0 -and $pathErrors.Count -eq 0) {
     exit 0
 }
 
+# Накопление результатов и обработка ошибок по каждому файлу
 $results = @()
 $failCount = $pathErrors.Count
 
@@ -994,5 +999,6 @@ if ($Json) {
     }
 }
 
+# Завершение с ошибкой при наличии недоступных или повреждённых файлов
 if ($failCount -gt 0) { exit 1 }
 }
