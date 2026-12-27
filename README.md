@@ -238,7 +238,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMe
 
 `Test-SyntheticMedia.ps1` сам создаёт через `ffmpeg lavfi` временные MKV с несколькими аудиодорожками и текстовыми субтитрами и проверяет: конвертацию совместимого и несовместимого аудио, перенос субтитров, файл без Dolby Vision, `-DryRun`, `-AudioTracks`, JSON-вывод инспектора, пути с пробелами и кириллицей, неверные ID и ошибки чтения. DV-сценарии Profile 7/8 проверяются через моки `ffprobe`, `dovi_tool` и `ffmpeg` из `tests/mocks/`. Временные файлы удаляются автоматически; сгенерированные медиафайлы в репозиторий не коммитятся.
 
-`Test-FileEncodings.ps1` проверяет, что все `.ps1` сохранены в UTF-8 with BOM с переводами строк CRLF, а `.bat` и `.cmd` — в ASCII с CRLF:
+`Test-FileEncodings.ps1` проверяет, что все `.ps1` и `.psm1` сохранены в UTF-8 with BOM с переводами строк CRLF, а `.bat` и `.cmd` — в ASCII с CRLF:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FileEncodings.ps1
@@ -246,7 +246,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FileEncodin
 
 ### CI
 
-Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) запускается на `windows-latest` при каждом `push` и `pull_request` и использует Windows PowerShell 5.1. Он проверяет синтаксис всех `.ps1` через PowerShell Parser, кодировки и переводы строк файлов, наличие FFmpeg 9.x (при необходимости устанавливает его через Chocolatey) и запускает `tests/Run-AllTests.ps1`. Ошибки синтаксиса, кодировки или тестов блокируют Pull Request; статус последнего запуска отображается бейджем в начале README.
+Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) запускается на `windows-latest` при каждом `push` и `pull_request` и использует Windows PowerShell 5.1. Он проверяет синтаксис всех `.ps1` и `.psm1` через PowerShell Parser, кодировки и переводы строк файлов, наличие FFmpeg 9.x (при необходимости устанавливает его через Chocolatey) и запускает `tests/Run-AllTests.ps1`. Ошибки синтаксиса, кодировки или тестов блокируют Pull Request; статус последнего запуска отображается бейджем в начале README.
 
 ## Структура репозитория
 
@@ -263,6 +263,7 @@ Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) запускае
 ├── docs/
 │   └── RESEARCH.md
 ├── scripts/
+│   ├── Common.psm1
 │   ├── Convert-DolbyVisionMp4.ps1
 │   ├── Convert-DV.bat
 │   ├── Get-DolbyVisionInfo.ps1
