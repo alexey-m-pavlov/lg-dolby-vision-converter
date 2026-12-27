@@ -71,110 +71,13 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
-
-# Поиск и запуск внешних утилит
-function Resolve-Tool {
-    param([string]$Name, [switch]$Optional)
-
-    $local = Join-Path $scriptDir ($Name + '.exe')
-    if (Test-Path -LiteralPath $local) { return $local }
-
-    foreach ($candidate in @($Name, ($Name + '.exe'))) {
-        $cmd = Get-Command $candidate -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($cmd) { return $cmd.Source }
-    }
-
-    if ($Optional) { return $null }
-
-    throw "Не найден $Name. Установите FFmpeg (ffmpeg + ffprobe) в PATH или положите .exe рядом со скриптом."
-}
+Import-Module -Name (Join-Path $scriptDir 'Common.psm1') -Force
 
 # При dot-source (например, для тестов) внешние инструменты не требуются.
 $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if (-not $isDotSourced) {
     $script:Ffprobe  = Resolve-Tool 'ffprobe'
     $script:DoviTool = Resolve-Tool 'dovi_tool' -Optional
-}
-$script:DefaultDoviTimeoutSeconds = $DoviTimeoutSeconds
-
-# Сборка строки аргументов для процесса .NET без потери путей с пробелами
-function ConvertTo-ProcessArguments {
-    param([string[]]$Arguments)
-
-    $parts = foreach ($arg in $Arguments) {
-        $value = [string]$arg
-        if ($value -eq '') { '""' }
-        elseif ($value -match '[\s"]') { '"' + ($value -replace '"', '\"') + '"' }
-        else { $value }
-    }
-    return ($parts -join ' ')
-}
-
-# Запуск внешнего инструмента с UTF-8 выводом и необязательным таймаутом
-function Invoke-Capture {
-    param(
-        [string]$Exe,
-        [string[]]$Arguments,
-        [int]$TimeoutSeconds = 0
-    )
-
-    # ffprobe/dovi_tool выводят UTF-8; читаем stdout сразу в UTF-8, не завися от консоли.
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $Exe
-    $psi.Arguments = ConvertTo-ProcessArguments $Arguments
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
-    $psi.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
-
-    $proc = $null
-    $timedOut = $false
-    $text = ''
-    $code = -1
-    try {
-        $proc = [System.Diagnostics.Process]::Start($psi)
-        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
-        $stderrTask = $proc.StandardError.ReadToEndAsync()
-
-        if ($TimeoutSeconds -gt 0) {
-            $finished = $proc.WaitForExit($TimeoutSeconds * 1000)
-        } else {
-            $proc.WaitForExit()
-            $finished = $true
-        }
-
-        if (-not $finished) {
-            $timedOut = $true
-            try { $proc.Kill() } catch { }
-            try { $proc.WaitForExit(5000) | Out-Null } catch { }
-        } else {
-            $proc.WaitForExit()
-        }
-
-        try { $text = $stdoutTask.Result } catch { $text = '' }
-        if ($stdoutTask -and -not $stdoutTask.IsCompleted) {
-            try { $stdoutTask.Wait(2000) | Out-Null } catch { }
-            try { $text = $stdoutTask.Result } catch { $text = '' }
-        }
-        try { $stderrTask.Wait(2000) | Out-Null } catch { }
-
-        if ($timedOut) {
-            $code = -2
-        } else {
-            $code = $proc.ExitCode
-        }
-    } catch {
-        $text = ''
-        $code = -1
-    } finally {
-        if ($proc) {
-            try { $proc.Dispose() } catch { }
-        }
-    }
-
-    return [pscustomobject]@{ ExitCode = $code; Output = $text; TimedOut = $timedOut }
 }
 
 # Преобразование и форматирование значений ffprobe
@@ -329,15 +232,6 @@ function Get-StreamBitrate {
 
     if ($bps) { return (ConvertTo-Decimal $bps) }
     return $null
-}
-
-function Get-ObjectFlagValue {
-    param($Object, [string]$Name)
-
-    if ($null -eq $Object) { return $null }
-    $prop = $Object.PSObject.Properties[$Name]
-    if (-not $prop -or $null -eq $prop.Value) { return $null }
-    return [int]$prop.Value
 }
 
 function Get-CODECDisplay {
@@ -517,21 +411,6 @@ function Get-HdrMetadataText {
     return ($parts -join '; ')
 }
 
-function Get-DvProfileLabel {
-    param($Profile, $Compat)
-
-    if ($null -eq $Profile) { return $null }
-    if ([int]$Profile -eq 8 -and $null -ne $Compat) {
-        switch ([int]$Compat) {
-            1 { return '8.1' }
-            2 { return '8.2' }
-            4 { return '8.4' }
-            default { return ('8 (compat {0})' -f $Compat) }
-        }
-    }
-    return [string]$Profile
-}
-
 function Get-DvCompatText {
     param($Compat)
 
@@ -542,237 +421,6 @@ function Get-DvCompatText {
         2 { return '2 (SDR)' }
         4 { return '4 (HLG)' }
         default { return [string]$Compat }
-    }
-}
-
-# Разбор JSON-вывода dovi_tool info -f 0
-function ConvertFrom-DoviInfoJson {
-    param([string]$Text)
-
-    if (-not $Text) { return $null }
-    $start = $Text.IndexOf('{')
-    $end = $Text.LastIndexOf('}')
-    if ($start -lt 0 -or $end -le $start) { return $null }
-
-    try {
-        $obj = $Text.Substring($start, $end - $start + 1) | ConvertFrom-Json
-    } catch {
-        return $null
-    }
-    if ($null -eq $obj) { return $null }
-
-    $prop = $obj.PSObject.Properties['dovi_profile']
-    if (-not $prop -or $null -eq $prop.Value) { return $null }
-
-    $profile = 0
-    if ([int]::TryParse([string]$prop.Value, [ref]$profile) -and $profile -gt 0) {
-        return $profile
-    }
-    return $null
-}
-
-# Проверка корректности DOVI configuration record из ffprobe
-function Test-DvConfigValid {
-    param($Side)
-
-    if ($null -eq $Side) { return $false }
-
-    $profileProp = $Side.PSObject.Properties['dv_profile']
-    if (-not $profileProp -or $null -eq $profileProp.Value) { return $false }
-    $profile = 0
-    if (-not [int]::TryParse([string]$profileProp.Value, [ref]$profile) -or $profile -le 0) { return $false }
-
-    $verProp = $Side.PSObject.Properties['dv_version_major']
-    if ($verProp -and $null -ne $verProp.Value) {
-        $ver = 0
-        if ([int]::TryParse([string]$verProp.Value, [ref]$ver) -and $ver -lt 1) { return $false }
-    }
-    return $true
-}
-
-# Определение типа контейнера для вердиктов и fallback
-function Get-ContainerKind {
-    param([string]$FormatName, [string]$File)
-
-    $fmt = [string]$FormatName
-    $ext = ''
-    if ($File) { $ext = [IO.Path]::GetExtension($File).ToLowerInvariant() }
-
-    if ($fmt -like 'matroska*' -or $fmt -like 'webm*' -or $ext -eq '.mkv' -or $ext -eq '.webm') {
-        return 'MKV'
-    }
-    if ($fmt -like '*mp4*' -or $fmt -like '*m4v*' -or $fmt -like '*3gp*' -or $ext -eq '.mov' -or $ext -eq '.mp4' -or $ext -eq '.m4v') {
-        if ($ext -eq '.mov') { return 'MOV' }
-        return 'MP4'
-    }
-    if ($ext -eq '.mov') { return 'MOV' }
-    if ($fmt) { return $fmt }
-    return '—'
-}
-
-# Признак DV-тега HEVC в MP4/MOV
-function Test-DvCodecTag {
-    param([string]$Tag)
-
-    return (@('dvh1', 'dvhe') -contains ([string]$Tag).ToLowerInvariant())
-}
-
-# Лёгкий предварительный фильтр для fallback-запуска dovi_tool:
-# только HEVC в MKV; для MP4/MOV проверяются тег и DOVI configuration record.
-function Test-DvFallbackCandidate {
-    param($Video, [string]$ContainerKind)
-
-    if ($null -eq $Video -or [string]$Video.codec_name -ne 'hevc') { return $false }
-    return ($ContainerKind -eq 'MKV')
-}
-
-# Определение Dolby Vision: из side_data/тега или через RPU (dovi_tool с таймаутом)
-function Get-DvInfo {
-    param(
-        $Probe,
-        $Video,
-        [string]$File,
-        [string]$FormatName = '',
-        [string]$ContainerKind = '',
-        [bool]$NoDoviTool = $false,
-        [int]$DoviTimeoutSeconds = 0
-    )
-
-    if (-not $ContainerKind) {
-        $ContainerKind = Get-ContainerKind -FormatName $FormatName -File $File
-    }
-    if ($DoviTimeoutSeconds -le 0) {
-        $DoviTimeoutSeconds = [int]$script:DefaultDoviTimeoutSeconds
-    }
-    if ($DoviTimeoutSeconds -le 0) { $DoviTimeoutSeconds = 10 }
-
-    $tag = [string]$Video.codec_tag_string
-    if (-not $tag -or $tag -match '^\[0\]') { $tag = '' }
-
-    $side = @($Video.side_data_list | Where-Object {
-        $_ -and ($_.side_data_type -match 'DOVI' -or $_.PSObject.Properties.Name -contains 'dv_profile')
-    }) | Select-Object -First 1
-
-    if ($side) {
-        $dvProfile = if ($null -ne $side.dv_profile) { [int]$side.dv_profile } else { $null }
-        $compat = Get-ObjectFlagValue $side 'dv_bl_signal_compatibility_id'
-        $configValid = Test-DvConfigValid $side
-        return [pscustomobject]@{
-            HasDv           = $true
-            Profile         = $dvProfile
-            ProfileLabel    = Get-DvProfileLabel $dvProfile $compat
-            Level           = if ($null -ne $side.dv_level) { [int]$side.dv_level } else { $null }
-            BlPresent       = Get-ObjectFlagValue $side 'bl_present_flag'
-            ElPresent       = Get-ObjectFlagValue $side 'el_present_flag'
-            RpuPresent      = Get-ObjectFlagValue $side 'rpu_present_flag'
-            BlCompat        = $compat
-            HasConfigRecord = $true
-            ConfigValid     = $configValid
-            CodecTag        = $tag
-            ContainerKind   = $ContainerKind
-            Source          = 'side_data (DOVI configuration record)'
-            FallbackStatus  = ''
-            CheckIncomplete = $false
-        }
-    }
-
-    # DV-тег без записи конфигурации — лёгкий признак проблемы, без запуска dovi_tool
-    if (Test-DvCodecTag $tag) {
-        return [pscustomobject]@{
-            HasDv           = $true
-            Profile         = $null
-            ProfileLabel    = $null
-            Level           = $null
-            BlPresent       = $null
-            ElPresent       = $null
-            RpuPresent      = $null
-            BlCompat        = $null
-            HasConfigRecord = $false
-            ConfigValid     = $false
-            CodecTag        = $tag
-            ContainerKind   = $ContainerKind
-            Source          = ("тег видеопотока '{0}' (DOVI configuration record отсутствует)" -f $tag)
-            FallbackStatus  = 'not_applicable'
-            CheckIncomplete = $false
-        }
-    }
-
-    $fallbackStatus = ''
-    $checkIncomplete = $false
-
-    if ($NoDoviTool) {
-        $fallbackStatus = 'disabled'
-    } elseif (-not (Test-DvFallbackCandidate -Video $Video -ContainerKind $ContainerKind)) {
-        $fallbackStatus = 'not_applicable'
-    } elseif (-not $script:DoviTool) {
-        $fallbackStatus = 'dovi_tool_missing'
-    } else {
-        $rpu = Join-Path ([IO.Path]::GetTempPath()) ('rpu_' + [guid]::NewGuid().ToString('N') + '.bin')
-        try {
-            $extract = Invoke-Capture -Exe $script:DoviTool -Arguments @(
-                'extract-rpu', '-l', '1', '-i', $File, '-o', $rpu
-            ) -TimeoutSeconds $DoviTimeoutSeconds
-            if ($extract.TimedOut) {
-                $fallbackStatus = 'timeout'
-                $checkIncomplete = $true
-            } elseif ($extract.ExitCode -eq 0 -and (Test-Path -LiteralPath $rpu)) {
-                $info = Invoke-Capture -Exe $script:DoviTool -Arguments @('info', '-f', '0', '-i', $rpu) -TimeoutSeconds $DoviTimeoutSeconds
-                if ($info.TimedOut) {
-                    $fallbackStatus = 'timeout'
-                    $checkIncomplete = $true
-                } else {
-                    $dvProfile = ConvertFrom-DoviInfoJson $info.Output
-                    if ($null -ne $dvProfile) {
-                        return [pscustomobject]@{
-                            HasDv           = $true
-                            Profile         = $dvProfile
-                            ProfileLabel    = Get-DvProfileLabel $dvProfile $null
-                            Level           = $null
-                            BlPresent       = $null
-                            ElPresent       = $null
-                            RpuPresent      = $null
-                            BlCompat        = $null
-                            HasConfigRecord = $false
-                            ConfigValid     = $false
-                            CodecTag        = $tag
-                            ContainerKind   = $ContainerKind
-                            Source          = 'dovi_tool (RPU, JSON)'
-                            FallbackStatus  = 'found'
-                            CheckIncomplete = $false
-                        }
-                    }
-                    $fallbackStatus = 'parse_failed'
-                }
-            } else {
-                $fallbackStatus = 'no_rpu'
-            }
-        } finally {
-            if (Test-Path -LiteralPath $rpu) {
-                Remove-Item -LiteralPath $rpu -Force -ErrorAction SilentlyContinue
-            }
-        }
-    }
-
-    $source = '—'
-    if ($fallbackStatus -eq 'timeout') { $source = 'dovi_tool (таймаут)' }
-    elseif ($fallbackStatus -eq 'disabled') { $source = '— (dovi_tool отключён)' }
-
-    return [pscustomobject]@{
-        HasDv           = $false
-        Profile         = $null
-        ProfileLabel    = $null
-        Level           = $null
-        BlPresent       = $null
-        ElPresent       = $null
-        RpuPresent      = $null
-        BlCompat        = $null
-        HasConfigRecord = $false
-        ConfigValid     = $false
-        CodecTag        = $tag
-        ContainerKind   = $ContainerKind
-        Source          = $source
-        FallbackStatus  = $fallbackStatus
-        CheckIncomplete = $checkIncomplete
     }
 }
 
@@ -885,27 +533,11 @@ function Get-CodecTag {
     return $tag
 }
 
-# Чтение метаданных через ffprobe
-function Get-MediaProbe {
-    param([string]$File)
-
-    $res = Invoke-Capture -Exe $script:Ffprobe -Arguments @(
-        '-v', 'error', '-print_format', 'json',
-        '-show_streams', '-show_format', '-show_chapters', '-i', $File
-    )
-
-    if ($res.ExitCode -ne 0 -or -not $res.Output) {
-        throw "ffprobe не смог прочитать файл: $File`n$($res.Output)"
-    }
-
-    return ($res.Output | ConvertFrom-Json)
-}
-
 function Get-FileInspection {
     param([string]$FilePath)
 
     $item = Get-Item -LiteralPath $FilePath
-    $probe = Get-MediaProbe -File $FilePath
+    $probe = Get-MediaProbe -File $FilePath -FfprobePath $script:Ffprobe
 
     # Видео и Dolby Vision
     $videoStreams = @($probe.streams | Where-Object {
@@ -919,7 +551,8 @@ function Get-FileInspection {
     $containerKind = Get-ContainerKind -FormatName ([string]$fmt.format_name) -File $FilePath
     $dvInfo = Get-DvInfo -Probe $probe -Video $video -File $FilePath `
         -FormatName ([string]$fmt.format_name) -ContainerKind $containerKind `
-        -NoDoviTool ([bool]$NoDoviTool) -DoviTimeoutSeconds $DoviTimeoutSeconds
+        -NoDoviTool ([bool]$NoDoviTool) -DoviTimeoutSeconds $DoviTimeoutSeconds `
+        -DoviToolPath $script:DoviTool
 
     $videoInfo = [pscustomobject]@{
         Index        = [int]$video.index

@@ -152,22 +152,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
-
-function Resolve-Tool {
-    param([string]$Name, [switch]$Optional)
-
-    $local = Join-Path $scriptDir ($Name + '.exe')
-    if (Test-Path -LiteralPath $local) { return $local }
-
-    foreach ($candidate in @($Name, ($Name + '.exe'))) {
-        $cmd = Get-Command $candidate -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($cmd) { return $cmd.Source }
-    }
-
-    if ($Optional) { return $null }
-
-    throw "Не найден $Name. Установите FFmpeg (ffmpeg + ffprobe) в PATH или положите .exe рядом со скриптом."
-}
+Import-Module -Name (Join-Path $scriptDir 'Common.psm1') -Force
 
 # При dot-source (например, для тестов) внешние инструменты не требуются.
 # Отсутствие инструментов не прерывает запуск: его показывает preflight/-SelfCheck.
@@ -185,40 +170,6 @@ function Format-CommandLine {
         if ($arg -match '[\s"]') { '"' + ($arg -replace '"', '\"') + '"' } else { $arg }
     }
     return ('"{0}" {1}' -f $Exe, ($parts -join ' '))
-}
-
-function Invoke-Capture {
-    param([string]$Exe, [string[]]$Arguments)
-
-    # ffprobe/dovi_tool выводят UTF-8; в Windows PowerShell 5.1 stdout нативных
-    # команд иначе декодируется в OEM-кодировке (cp866/cp1252).
-    $oldEncoding = $null
-    $encodingChanged = $false
-    try {
-        $oldEncoding = [Console]::OutputEncoding
-        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-        $encodingChanged = $true
-    } catch {
-        $encodingChanged = $false
-    }
-
-    $old = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $output = & $Exe @Arguments 2>$null
-        $code = $LASTEXITCODE
-    } catch {
-        $output = @()
-        $code = -1
-    } finally {
-        $ErrorActionPreference = $old
-        if ($encodingChanged) {
-            try { [Console]::OutputEncoding = $oldEncoding } catch { }
-        }
-    }
-
-    $text = (@($output) | ForEach-Object { [string]$_ }) -join "`n"
-    return [pscustomobject]@{ ExitCode = $code; Output = $text }
 }
 
 function Parse-ToolVersion {
@@ -452,57 +403,6 @@ function Invoke-Native {
     }
 }
 
-function Get-MediaProbe {
-    param([string]$File)
-
-    $res = Invoke-Capture -Exe $script:Ffprobe -Arguments @(
-        '-v', 'error', '-print_format', 'json',
-        '-show_streams', '-show_format', '-i', $File
-    )
-
-    if ($res.ExitCode -ne 0 -or -not $res.Output) {
-        throw "ffprobe не смог прочитать файл: $File`n$($res.Output)"
-    }
-
-    return ($res.Output | ConvertFrom-Json)
-}
-
-function Get-DvProfile {
-    param($Probe, $Video, [string]$File)
-
-    # 1. Основной путь: DOVI configuration record из контейнера
-    $side = @($Video.side_data_list | Where-Object {
-        $_ -and ($_.side_data_type -match 'DOVI' -or ($_.PSObject.Properties.Name -contains 'dv_profile'))
-    })
-
-    if ($side.Count -gt 0 -and $null -ne $side[0].dv_profile) {
-        return [int]$side[0].dv_profile
-    }
-
-    # 2. Fallback: вытащить первый RPU через dovi_tool
-    if ($Video.codec_name -eq 'hevc' -and $script:DoviTool) {
-        $rpu = Join-Path ([IO.Path]::GetTempPath()) ('rpu_' + [guid]::NewGuid().ToString('N') + '.bin')
-        try {
-            $extract = Invoke-Capture -Exe $script:DoviTool -Arguments @(
-                'extract-rpu', '-l', '1', '-i', $File, '-o', $rpu
-            )
-
-            if ($extract.ExitCode -eq 0 -and (Test-Path -LiteralPath $rpu)) {
-                $info = Invoke-Capture -Exe $script:DoviTool -Arguments @('info', '-s', '-i', $rpu)
-                if ($info.Output -match 'Profile:\s*(\d+)') {
-                    return [int]$Matches[1]
-                }
-            }
-        } finally {
-            if (Test-Path -LiteralPath $rpu) {
-                Remove-Item -LiteralPath $rpu -Force -ErrorAction SilentlyContinue
-            }
-        }
-    }
-
-    return $null
-}
-
 function Test-BsfAvailable {
     param([string]$Name)
 
@@ -682,7 +582,7 @@ function Test-OutputResult {
     )
 
     # Пост-проверка выходного MP4 по данным ffprobe
-    $probe = Get-MediaProbe -File $File
+    $probe = Get-MediaProbe -File $File -FfprobePath $script:Ffprobe
     $problems = @()
 
     $outVideo = @($probe.streams | Where-Object {
@@ -772,7 +672,7 @@ function Convert-OneFile {
     param([System.IO.FileInfo]$File, [string]$InputRoot)
 
     # Читаем метаданные и выбираем основной видеопоток
-    $probe = Get-MediaProbe -File $File.FullName
+    $probe = Get-MediaProbe -File $File.FullName -FfprobePath $script:Ffprobe
 
     $video = @($probe.streams | Where-Object {
         $_.codec_type -eq 'video' -and -not ($_.disposition -and $_.disposition.attached_pic -eq 1)
@@ -781,7 +681,7 @@ function Convert-OneFile {
     if (-not $video) { throw 'В файле нет видеопотока.' }
 
     # Определяем профиль Dolby Vision: из контейнера или через RPU
-    $dvProfile = Get-DvProfile -Probe $probe -Video $video -File $File.FullName
+    $dvProfile = Get-DvProfile -Probe $probe -Video $video -File $File.FullName -DoviToolPath $script:DoviTool
 
     $audioStreams = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' })
 
