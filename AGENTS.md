@@ -14,6 +14,7 @@
 - `scripts/Convert-DV.bat` — drag-and-drop обёртка для запуска PowerShell-скрипта.
 - `scripts/Get-DolbyVisionInfo.ps1` — read-only инспектор DV/аудио/субтитров (текст и JSON).
 - `scripts/Get-DV.bat` — drag-and-drop обёртка для инспектора.
+- `tests/Test-ConvertHelpers.ps1` — тесты вспомогательных функций конвертера (место на диске, очистка `.dovi_tmp_*`, VFR).
 - `AGENTS.md` — правила работы в репозитории.
 
 ## 3. Runtime и зависимости
@@ -41,12 +42,19 @@ powershell.exe -NoProfile -Command "$null = [System.Management.Automation.Langua
 
 # Проверка выходного файла
 ffprobe -v error -show_streams -of json "output_dv.mp4"
+
+# Тесты вспомогательных функций
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-ConvertHelpers.ps1
 ```
 
 Для изменений логики конвертации обязательно проверять:
 
 - Profile 5/8.x: прямой remux в MP4 с тегом `dvh1` и `-strict unofficial`;
 - Profile 7: цепочка `ffmpeg -> dovi_tool -m 2 convert --discard -> ffmpeg` с `-bsf:v dovi_rpu=compression=none`;
+- проверку свободного места до извлечения HEVC (требуется около двух размеров исходника) с понятной ошибкой «требуется/доступно»;
+- очистку промежуточного `source.hevc` сразу после `dovi_tool` и временного каталога в `finally`;
+- очистку осиротевших каталогов `.dovi_tmp_*` при старте (старше 24 часов) и по флагу `-CleanTemp`;
+- предупреждение при VFR-источнике (`avg_frame_rate` != `r_frame_rate`), где raw HEVC и `-framerate` могут рассинхронизировать таймстемпы;
 - аудио: копирование AC3/EAC3/AAC или перекодирование в E-AC3 не более 6 каналов;
 - субтитры: перенос всех совместимых текстовых дорожек как `mov_text` с сохранением языка/title/disposition, пропуск PGS с предупреждением, работа `SubtitleTracks`/`SubtitleLanguages`;
 - экранирование путей с пробелами и кириллицей;
@@ -61,6 +69,10 @@ ffprobe -v error -show_streams -of json "output_dv.mp4"
 - Для raw HEVC после `dovi_tool` обязателен `-bsf:v dovi_rpu=compression=none`, иначе FFmpeg может не записать конфигурацию Dolby Vision в MP4.
 - Аудио для LG: AC3/EAC3/AAC можно копировать; TrueHD/DTS/FLAC и прочее перекодировать в E-AC3 5.1 (максимум 6 каналов).
 - Временные файлы создаются рядом с результатом (или в `-TempDir`) и удаляются в `finally`.
+- Перед извлечением HEVC проверяется свободное место в `-TempDir`/папке результата под `source.hevc` + `p81.hevc`; при нехватке конвертация файла не начинается, ошибка содержит требуемый и доступный объём.
+- Осиротевшие каталоги `.dovi_tmp_*` старше 24 часов удаляются при старте; `-CleanTemp` удаляет все `.dovi_tmp_*` в целевых папках. Посторонние файлы и каталоги не трогать.
+- `source.hevc` удаляется сразу после успешного `dovi_tool`; временный каталог — в `finally`.
+- Для VFR-источников (`avg_frame_rate` != `r_frame_rate`) выводится предупреждение о возможном расхождении таймстемпов из-за raw HEVC и `-framerate`.
 - В репозиторий не коммитятся медиафайлы, логи, временные HEVC и секреты.
 - `.ps1` сохраняется в UTF-8 with BOM (требование Windows PowerShell 5.1 для кириллицы); `.bat` — в ASCII/CRLF.
 
