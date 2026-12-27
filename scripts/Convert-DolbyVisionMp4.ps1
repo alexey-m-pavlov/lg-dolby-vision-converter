@@ -12,6 +12,8 @@
     доступен через SubtitleTracks и SubtitleLanguages, несовместимые (PGS/HDMV и др.)
     пропускаются с предупреждением. После сборки MP4 результат проверяется через ffprobe
     (видеокодек, тег, DOVI configuration record, профиль, число аудио/субтитров).
+    Перед конвертацией Profile 7 проверяется свободное место, очищаются осиротевшие
+    временные каталоги .dovi_tmp_* и выводится предупреждение для VFR-источников.
     Поддерживает пакетную обработку папок и рекурсивный обход.
 
 .PARAMETER Path
@@ -65,6 +67,12 @@
 .PARAMETER TempDir
     Папка для временных HEVC-файлов при конвертации Profile 7.
     По умолчанию используется папка результата. Временные файлы удаляются автоматически.
+    Перед извлечением HEVC проверяется, что на диске хватает места под source.hevc и p81.hevc.
+
+.PARAMETER CleanTemp
+    Удалить все осиротевшие каталоги .dovi_tmp_* в папках временных файлов до начала
+    конвертации, включая свежие. Без флага автоматически удаляются только каталоги
+    старше 24 часов.
 
 .EXAMPLE
     .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv"
@@ -125,7 +133,8 @@ param(
     [switch]$DryRun,
     [switch]$SkipVerify,
 
-    [string]$TempDir
+    [string]$TempDir,
+    [switch]$CleanTemp
 )
 
 $ErrorActionPreference = 'Stop'
@@ -148,9 +157,13 @@ function Resolve-Tool {
     throw "Не найден $Name. Установите FFmpeg (ffmpeg + ffprobe) в PATH или положите .exe рядом со скриптом."
 }
 
-$script:Ffmpeg   = Resolve-Tool 'ffmpeg'
-$script:Ffprobe  = Resolve-Tool 'ffprobe'
-$script:DoviTool = Resolve-Tool 'dovi_tool' -Optional
+# При dot-source (например, для тестов) внешние инструменты не требуются.
+$isDotSourced = ($MyInvocation.InvocationName -eq '.')
+if (-not $isDotSourced) {
+    $script:Ffmpeg   = Resolve-Tool 'ffmpeg'
+    $script:Ffprobe  = Resolve-Tool 'ffprobe'
+    $script:DoviTool = Resolve-Tool 'dovi_tool' -Optional
+}
 
 function Format-CommandLine {
     param([string]$Exe, [string[]]$Arguments)
@@ -303,6 +316,131 @@ function Get-SubtitleCodecLabel {
         'dvb_subtitle' { return 'DVB' }
         default { return $Codec }
     }
+}
+
+function Format-ByteSize {
+    param([long]$Bytes)
+
+    if ($Bytes -ge 1GB) {
+        return [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:N2} GiB', ($Bytes / 1GB))
+    }
+    if ($Bytes -ge 1MB) {
+        return [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:N2} MiB', ($Bytes / 1MB))
+    }
+    return [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:N2} KiB', ($Bytes / 1KB))
+}
+
+function Get-FreeSpaceBytes {
+    param([string]$Path)
+
+    try {
+        $resolved = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath
+    } catch {
+        try { $resolved = [IO.Path]::GetFullPath($Path) } catch { return $null }
+    }
+
+    $root = [IO.Path]::GetPathRoot($resolved)
+    if (-not $root) { return $null }
+
+    try {
+        $drive = New-Object System.IO.DriveInfo($root)
+        return [int64]$drive.AvailableFreeSpace
+    } catch {
+        return $null
+    }
+}
+
+function Assert-FreeSpace {
+    param(
+        [string]$Path,
+        [long]$RequiredBytes
+    )
+
+    $available = Get-FreeSpaceBytes -Path $Path
+    if ($null -eq $available) {
+        Write-Warning ("Не удалось определить свободное место для '{0}'; проверка пропущена." -f $Path)
+        return
+    }
+
+    if ($available -lt $RequiredBytes) {
+        throw ("Недостаточно свободного места в '{0}': требуется {1}, доступно {2}." -f `
+            $Path, (Format-ByteSize $RequiredBytes), (Format-ByteSize $available))
+    }
+}
+
+function Remove-OrphanedTempDirs {
+    param(
+        [string[]]$Roots,
+        [int]$MinAgeHours = 24,
+        [switch]$Force
+    )
+
+    $removed = 0
+    $seen = @{}
+    $threshold = (Get-Date).AddHours(-$MinAgeHours)
+
+    foreach ($root in $Roots) {
+        if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+
+        $resolvedRoot = (Resolve-Path -LiteralPath $root).ProviderPath
+        $key = $resolvedRoot.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+
+        try {
+            $dirs = @(Get-ChildItem -LiteralPath $resolvedRoot -Directory -Force -ErrorAction Stop |
+                Where-Object { $_.Name -like '.dovi_tmp_*' })
+        } catch {
+            continue
+        }
+
+        foreach ($dir in $dirs) {
+            if (-not $Force -and $dir.LastWriteTime -gt $threshold) { continue }
+            try {
+                Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop
+                $removed++
+            } catch {
+                Write-Warning ("Не удалось удалить временный каталог '{0}': {1}" -f `
+                    $dir.FullName, $_.Exception.Message)
+            }
+        }
+    }
+
+    return $removed
+}
+
+function Parse-FrameRate {
+    param([string]$Value)
+
+    if (-not $Value) { return 0 }
+    $parts = $Value.Trim() -split '/'
+    if ($parts.Count -ne 2) {
+        $number = 0.0
+        if ([double]::TryParse($parts[0], [Globalization.NumberStyles]::Float,
+                [Globalization.CultureInfo]::InvariantCulture, [ref]$number)) {
+            return $number
+        }
+        return 0
+    }
+
+    $num = 0.0
+    $den = 0.0
+    $okNum = [double]::TryParse($parts[0], [Globalization.NumberStyles]::Float,
+        [Globalization.CultureInfo]::InvariantCulture, [ref]$num)
+    $okDen = [double]::TryParse($parts[1], [Globalization.NumberStyles]::Float,
+        [Globalization.CultureInfo]::InvariantCulture, [ref]$den)
+    if (-not $okNum -or -not $okDen -or $den -eq 0) { return 0 }
+    return ($num / $den)
+}
+
+function Test-VfrVideo {
+    param($Video)
+
+    # Для VFR ffprobe обычно даёт разные avg_frame_rate и r_frame_rate.
+    $avg = Parse-FrameRate ([string]$Video.avg_frame_rate)
+    $r = Parse-FrameRate ([string]$Video.r_frame_rate)
+    if ($avg -le 0 -or $r -le 0) { return $false }
+    return (([Math]::Abs($avg - $r) / $r) -gt 0.005)
 }
 
 function Test-OutputResult {
@@ -600,6 +738,12 @@ function Convert-OneFile {
         if (-not (Test-BsfAvailable 'dovi_rpu')) {
             throw 'В этой сборке FFmpeg нет bitstream-фильтра dovi_rpu. Нужен свежий FFmpeg 9.x.'
         }
+
+        # Raw HEVC и -framerate дают точные таймстемпы для CFR, но не для VFR
+        if (Test-VfrVideo -Video $video) {
+            Write-Warning ("Источник похож на VFR (avg_frame_rate={0}, r_frame_rate={1}): сборка из raw HEVC с -framerate может дать расхождение таймстемпов и рассинхронизацию." -f `
+                $video.avg_frame_rate, $video.r_frame_rate)
+        }
     }
 
     $tempDirCreated = $null
@@ -613,6 +757,18 @@ function Convert-OneFile {
 
             if (-not (Test-Path -LiteralPath $tmpBase)) {
                 New-Item -ItemType Directory -Path $tmpBase -Force | Out-Null
+            }
+
+            # Осиротевшие каталоги от прерванных запусков
+            $removedTemp = Remove-OrphanedTempDirs -Roots @($tmpBase) -Force:$CleanTemp
+            if ($removedTemp -gt 0) {
+                Write-Host ("  Удалено осиротевших временных каталогов: {0}" -f $removedTemp) -ForegroundColor Yellow
+            }
+
+            # source.hevc и p81.hevc вместе занимают до двух размеров исходника
+            $requiredBytes = [int64]$File.Length * 2
+            if (-not $DryRun) {
+                Assert-FreeSpace -Path $tmpBase -RequiredBytes $requiredBytes
             }
 
             $tempDirCreated = Join-Path $tmpBase ('.dovi_tmp_' + [guid]::NewGuid().ToString('N'))
@@ -650,6 +806,11 @@ function Convert-OneFile {
                 Write-Host ('  ' + (Format-CommandLine $script:DoviTool $doviArgs))
             } else {
                 Invoke-Native -Exe $script:DoviTool -Arguments $doviArgs
+
+                # source.hevc больше не нужен — освобождаем место до сборки MP4
+                if (Test-Path -LiteralPath $hevcIn) {
+                    Remove-Item -LiteralPath $hevcIn -Force -ErrorAction SilentlyContinue
+                }
             }
         }
 
@@ -856,6 +1017,8 @@ function Convert-OneFile {
 
 # --- main ---
 
+if ($isDotSourced) { return }
+
 $inputItem = Get-Item -LiteralPath $Path
 $inputRoot = $null
 
@@ -877,6 +1040,22 @@ if ($inputItem.PSIsContainer) {
 if ($files.Count -eq 0) {
     Write-Host 'Файлы для обработки не найдены.'
     exit 0
+}
+
+# Убираем осиротевшие временные каталоги в целевых папках при старте
+$cleanupRoots = @()
+if ($TempDir) { $cleanupRoots += $TempDir }
+if ($OutDir) { $cleanupRoots += $OutDir }
+if ($inputRoot) {
+    $cleanupRoots += $inputRoot
+} elseif (-not $inputItem.PSIsContainer) {
+    $cleanupRoots += $inputItem.DirectoryName
+}
+if ($cleanupRoots.Count -gt 0) {
+    $removedAtStart = Remove-OrphanedTempDirs -Roots $cleanupRoots -Force:$CleanTemp
+    if ($removedAtStart -gt 0) {
+        Write-Host ("Удалено осиротевших временных каталогов: {0}." -f $removedAtStart) -ForegroundColor Yellow
+    }
 }
 
 $ok = 0
