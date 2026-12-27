@@ -14,10 +14,12 @@
     (видеокодек, тег, DOVI configuration record, профиль, число аудио/субтитров).
     Перед конвертацией Profile 7 проверяется свободное место, очищаются осиротевшие
     временные каталоги .dovi_tmp_* и выводится предупреждение для VFR-источников.
+    Перед началом обработки выполняется preflight окружения: версии ffmpeg/ffprobe,
+    BSF dovi_rpu/dovi_split, энкодеры eac3/ac3/aac и наличие dovi_tool.
     Поддерживает пакетную обработку папок и рекурсивный обход.
 
 .PARAMETER Path
-    Входной MKV-файл или папка с MKV-файлами. Обязательный параметр.
+    Входной MKV-файл или папка с MKV-файлами. Не требуется при -SelfCheck.
 
 .PARAMETER OutDir
     Папка для готовых MP4. По умолчанию результаты создаются рядом с исходниками
@@ -74,6 +76,15 @@
     конвертации, включая свежие. Без флага автоматически удаляются только каталоги
     старше 24 часов.
 
+.PARAMETER SelfCheck
+    Проверить окружение и вывести таблицу проверок без обработки файлов.
+
+.EXAMPLE
+    .\scripts\Convert-DolbyVisionMp4.ps1 -SelfCheck
+
+    Выведет таблицу проверок ffmpeg/ffprobe, BSF dovi_rpu/dovi_split, энкодеров
+    eac3/ac3/aac, наличия и версии dovi_tool, а также итоговый статус.
+
 .EXAMPLE
     .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv"
 
@@ -108,7 +119,7 @@
 
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true, Position = 0)]
+    [Parameter(Position = 0)]
     [string]$Path,
 
     [string]$OutDir,
@@ -134,7 +145,8 @@ param(
     [switch]$SkipVerify,
 
     [string]$TempDir,
-    [switch]$CleanTemp
+    [switch]$CleanTemp,
+    [switch]$SelfCheck
 )
 
 $ErrorActionPreference = 'Stop'
@@ -158,10 +170,11 @@ function Resolve-Tool {
 }
 
 # При dot-source (например, для тестов) внешние инструменты не требуются.
+# Отсутствие инструментов не прерывает запуск: его показывает preflight/-SelfCheck.
 $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if (-not $isDotSourced) {
-    $script:Ffmpeg   = Resolve-Tool 'ffmpeg'
-    $script:Ffprobe  = Resolve-Tool 'ffprobe'
+    $script:Ffmpeg   = Resolve-Tool 'ffmpeg' -Optional
+    $script:Ffprobe  = Resolve-Tool 'ffprobe' -Optional
     $script:DoviTool = Resolve-Tool 'dovi_tool' -Optional
 }
 
@@ -206,6 +219,220 @@ function Invoke-Capture {
 
     $text = (@($output) | ForEach-Object { [string]$_ }) -join "`n"
     return [pscustomobject]@{ ExitCode = $code; Output = $text }
+}
+
+function Parse-ToolVersion {
+    param([string]$Text)
+
+    if (-not $Text) { return $null }
+    $firstLine = @($Text -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
+    if ($firstLine.Count -eq 0) { return $null }
+
+    $line = [string]$firstLine[0]
+    if ($line -match '(\d+)\.(\d+)(?:\.(\d+))?') {
+        $patch = 0
+        if ($Matches.Count -gt 3 -and $Matches[3]) { $patch = [int]$Matches[3] }
+        return [pscustomobject]@{
+            Text  = $Matches[0]
+            Major = [int]$Matches[1]
+            Minor = [int]$Matches[2]
+            Patch = $patch
+        }
+    }
+    return $null
+}
+
+function Test-ListContainsName {
+    param([string]$Output, [string]$Name)
+
+    if (-not $Output -or -not $Name) { return $false }
+    foreach ($line in ($Output -split "`r?`n")) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed) { continue }
+        if ($trimmed -eq $Name) { return $true }
+        if (@($trimmed -split '\s+') -contains $Name) { return $true }
+    }
+    return $false
+}
+
+function New-PreflightCheck {
+    param(
+        [string]$Name,
+        [string]$Status,
+        [string]$Details,
+        [bool]$Required = $true
+    )
+
+    return [pscustomobject]@{
+        Name     = $Name
+        Status   = $Status
+        Details  = $Details
+        Required = $Required
+    }
+}
+
+function Get-PreflightResult {
+    param(
+        [string]$FfmpegPath,
+        [string]$FfprobePath,
+        [string]$DoviToolPath,
+        [int]$MinFfmpegMajor = 9
+    )
+
+    $checks = @()
+    $ffmpegReady = $false
+
+    # FFmpeg: наличие и версия
+    if (-not $FfmpegPath) {
+        $checks += New-PreflightCheck -Name 'ffmpeg' -Status 'FAIL' `
+            -Details 'не найден в PATH и рядом со скриптом' -Required $true
+    } else {
+        $res = Invoke-Capture -Exe $FfmpegPath -Arguments @('-version')
+        $ver = if ($res.ExitCode -eq 0) { Parse-ToolVersion -Text $res.Output } else { $null }
+        if (-not $ver) {
+            $checks += New-PreflightCheck -Name 'ffmpeg' -Status 'FAIL' `
+                -Details ("не удалось определить версию ({0})" -f $FfmpegPath) -Required $true
+        } elseif ($ver.Major -lt $MinFfmpegMajor) {
+            $checks += New-PreflightCheck -Name 'ffmpeg' -Status 'FAIL' `
+                -Details ("версия {0}, требуется {1}.x ({2})" -f $ver.Text, $MinFfmpegMajor, $FfmpegPath) -Required $true
+            $ffmpegReady = $true
+        } else {
+            $checks += New-PreflightCheck -Name 'ffmpeg' -Status 'OK' `
+                -Details ("{0} ({1})" -f $ver.Text, $FfmpegPath) -Required $true
+            $ffmpegReady = $true
+        }
+    }
+
+    # FFprobe: наличие и версия
+    if (-not $FfprobePath) {
+        $checks += New-PreflightCheck -Name 'ffprobe' -Status 'FAIL' `
+            -Details 'не найден в PATH и рядом со скриптом' -Required $true
+    } else {
+        $res = Invoke-Capture -Exe $FfprobePath -Arguments @('-version')
+        $ver = if ($res.ExitCode -eq 0) { Parse-ToolVersion -Text $res.Output } else { $null }
+        if (-not $ver) {
+            $checks += New-PreflightCheck -Name 'ffprobe' -Status 'FAIL' `
+                -Details ("не удалось определить версию ({0})" -f $FfprobePath) -Required $true
+        } elseif ($ver.Major -lt $MinFfmpegMajor) {
+            $checks += New-PreflightCheck -Name 'ffprobe' -Status 'FAIL' `
+                -Details ("версия {0}, требуется {1}.x ({2})" -f $ver.Text, $MinFfmpegMajor, $FfprobePath) -Required $true
+        } else {
+            $checks += New-PreflightCheck -Name 'ffprobe' -Status 'OK' `
+                -Details ("{0} ({1})" -f $ver.Text, $FfprobePath) -Required $true
+        }
+    }
+
+    # Возможности FFmpeg: BSF и аудиоэнкодеры
+    $bsfOutput = $null
+    $encoderOutput = $null
+    if ($ffmpegReady) {
+        $bsfRes = Invoke-Capture -Exe $FfmpegPath -Arguments @('-hide_banner', '-bsfs')
+        if ($bsfRes.ExitCode -eq 0) { $bsfOutput = $bsfRes.Output }
+
+        $encRes = Invoke-Capture -Exe $FfmpegPath -Arguments @('-hide_banner', '-encoders')
+        if ($encRes.ExitCode -eq 0) { $encoderOutput = $encRes.Output }
+    }
+
+    $bsfChecks = @(
+        @{ Name = 'BSF dovi_rpu'; Missing = 'не найден в сборке FFmpeg (нужен для Dolby Vision в MP4)' },
+        @{ Name = 'BSF dovi_split'; Missing = 'не найден в сборке FFmpeg (нужен для HDR10 fallback)' }
+    )
+    foreach ($item in $bsfChecks) {
+        $token = $item.Name.Substring(4)
+        if (-not $ffmpegReady) {
+            $checks += New-PreflightCheck -Name $item.Name -Status 'FAIL' `
+                -Details 'не проверено: ffmpeg недоступен' -Required $true
+        } elseif (Test-ListContainsName -Output $bsfOutput -Name $token) {
+            $checks += New-PreflightCheck -Name $item.Name -Status 'OK' -Details 'доступен' -Required $true
+        } else {
+            $checks += New-PreflightCheck -Name $item.Name -Status 'FAIL' -Details $item.Missing -Required $true
+        }
+    }
+
+    $encoderChecks = @(
+        @{ Name = 'Энкодер eac3'; Token = 'eac3'; Missing = 'не найден в сборке FFmpeg (нужен для E-AC3)' },
+        @{ Name = 'Энкодер ac3'; Token = 'ac3'; Missing = 'не найден в сборке FFmpeg (нужен для AC-3)' },
+        @{ Name = 'Энкодер aac'; Token = 'aac'; Missing = 'не найден в сборке FFmpeg (нужен для AAC)' }
+    )
+    foreach ($item in $encoderChecks) {
+        if (-not $ffmpegReady) {
+            $checks += New-PreflightCheck -Name $item.Name -Status 'FAIL' `
+                -Details 'не проверено: ffmpeg недоступен' -Required $true
+        } elseif (Test-ListContainsName -Output $encoderOutput -Name $item.Token) {
+            $checks += New-PreflightCheck -Name $item.Name -Status 'OK' -Details 'доступен' -Required $true
+        } else {
+            $checks += New-PreflightCheck -Name $item.Name -Status 'FAIL' -Details $item.Missing -Required $true
+        }
+    }
+
+    # dovi_tool нужен только для Profile 7, поэтому его отсутствие — предупреждение
+    if (-not $DoviToolPath) {
+        $checks += New-PreflightCheck -Name 'dovi_tool' -Status 'WARN' `
+            -Details 'не найден (нужен только для Profile 7)' -Required $false
+    } else {
+        $res = Invoke-Capture -Exe $DoviToolPath -Arguments @('--version')
+        $ver = if ($res.ExitCode -eq 0) { Parse-ToolVersion -Text $res.Output } else { $null }
+        if (-not $ver) {
+            $checks += New-PreflightCheck -Name 'dovi_tool' -Status 'WARN' `
+                -Details ("не удалось определить версию ({0})" -f $DoviToolPath) -Required $false
+        } else {
+            $checks += New-PreflightCheck -Name 'dovi_tool' -Status 'OK' `
+                -Details ("{0} ({1})" -f $ver.Text, $DoviToolPath) -Required $false
+        }
+    }
+
+    $failures = @($checks | Where-Object { $_.Status -eq 'FAIL' })
+    $warnings = @($checks | Where-Object { $_.Status -eq 'WARN' })
+    $status = 'OK'
+    if ($warnings.Count -gt 0) { $status = 'WARN' }
+    if ($failures.Count -gt 0) { $status = 'FAIL' }
+
+    return [pscustomobject]@{
+        Status   = $status
+        Ok       = ($failures.Count -eq 0)
+        Checks   = $checks
+        Failures = $failures
+        Warnings = $warnings
+    }
+}
+
+function Show-PreflightResult {
+    param($Result)
+
+    $nameWidth = 16
+    foreach ($check in $Result.Checks) {
+        if ($check.Name.Length -gt $nameWidth) { $nameWidth = $check.Name.Length }
+    }
+    $nameWidth += 2
+
+    Write-Host ''
+    Write-Host 'Проверка окружения:' -ForegroundColor Cyan
+    Write-Host ("{0,-$nameWidth} {1,-6} {2}" -f 'Компонент', 'Статус', 'Детали')
+    Write-Host ("{0,-$nameWidth} {1,-6} {2}" -f ('-' * $nameWidth), ('-' * 6), ('-' * 6))
+
+    foreach ($check in $Result.Checks) {
+        $color = switch ($check.Status) {
+            'OK' { 'Green' }
+            'WARN' { 'Yellow' }
+            default { 'Red' }
+        }
+        Write-Host ("{0,-$nameWidth} {1,-6} {2}" -f $check.Name, $check.Status, $check.Details) -ForegroundColor $color
+    }
+
+    Write-Host ''
+    switch ($Result.Status) {
+        'OK' {
+            Write-Host 'Итог: OK — все обязательные компоненты доступны.' -ForegroundColor Green
+        }
+        'WARN' {
+            $warnText = ($Result.Warnings | ForEach-Object { $_.Name }) -join ', '
+            Write-Host ("Итог: WARN — обязательные компоненты доступны, предупреждения: {0}." -f $warnText) -ForegroundColor Yellow
+        }
+        default {
+            $failText = ($Result.Failures | ForEach-Object { $_.Name }) -join ', '
+            Write-Host ("Итог: FAIL — не хватает обязательных компонентов: {0}." -f $failText) -ForegroundColor Red
+        }
+    }
 }
 
 function Invoke-Native {
@@ -1018,6 +1245,30 @@ function Convert-OneFile {
 # --- main ---
 
 if ($isDotSourced) { return }
+
+# SelfCheck: диагностика окружения без обработки файлов
+if ($SelfCheck) {
+    $preflight = Get-PreflightResult -FfmpegPath $script:Ffmpeg -FfprobePath $script:Ffprobe -DoviToolPath $script:DoviTool
+    Show-PreflightResult -Result $preflight
+    if (-not $preflight.Ok) { exit 1 }
+    exit 0
+}
+
+if (-not $Path) {
+    Write-Host 'Ошибка: укажите -Path <файл или папка> или используйте -SelfCheck.' -ForegroundColor Red
+    exit 1
+}
+
+# Общий preflight до начала обработки файлов
+$preflight = Get-PreflightResult -FfmpegPath $script:Ffmpeg -FfprobePath $script:Ffprobe -DoviToolPath $script:DoviTool
+if (-not $preflight.Ok) {
+    Show-PreflightResult -Result $preflight
+    Write-Host 'Ошибка: проверка окружения не пройдена. Исправьте отмеченные компоненты и повторите запуск.' -ForegroundColor Red
+    exit 1
+}
+foreach ($preflightWarning in $preflight.Warnings) {
+    Write-Warning ("Проверка окружения: {0} — {1}" -f $preflightWarning.Name, $preflightWarning.Details)
+}
 
 $inputItem = Get-Item -LiteralPath $Path
 $inputRoot = $null

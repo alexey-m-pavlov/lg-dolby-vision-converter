@@ -52,6 +52,45 @@ function Assert-Throws {
     }
 }
 
+Test-Case 'Parse-ToolVersion разбирает версии ffmpeg, ffprobe и dovi_tool' {
+    $ffmpeg = Parse-ToolVersion ("ffmpeg version 9.1-full_build-www.gyan.dev Copyright (c) 2000-2026`nbuilt with gcc")
+    Assert-True ($null -ne $ffmpeg) 'версия ffmpeg должна разбираться'
+    Assert-Equal '9.1' $ffmpeg.Text 'текст версии ffmpeg'
+    Assert-Equal 9 $ffmpeg.Major 'мажорная версия ffmpeg'
+    Assert-Equal 1 $ffmpeg.Minor 'минорная версия ffmpeg'
+
+    $dovi = Parse-ToolVersion "dovi_tool 2.3.5"
+    Assert-True ($null -ne $dovi) 'версия dovi_tool должна разбираться'
+    Assert-Equal '2.3.5' $dovi.Text 'текст версии dovi_tool'
+    Assert-Equal 5 $dovi.Patch 'патч-версия dovi_tool'
+
+    Assert-True ($null -eq (Parse-ToolVersion '')) 'пустой вывод не должен разбираться'
+    Assert-True ($null -eq (Parse-ToolVersion 'unknown build')) 'вывод без версии не должен разбираться'
+}
+
+Test-Case 'Test-ListContainsName находит BSF и энкодеры в списках FFmpeg' {
+    $bsfs = "dovi_rpu`ndovi_split`nhevc_metadata"
+    Assert-True (Test-ListContainsName -Output $bsfs -Name 'dovi_rpu') 'dovi_rpu должен находиться'
+    Assert-True (Test-ListContainsName -Output $bsfs -Name 'dovi_split') 'dovi_split должен находиться'
+    Assert-True (-not (Test-ListContainsName -Output $bsfs -Name 'dovi')) 'частичное совпадение не считается'
+
+    $encoders = " A....D aac                  AAC (Advanced Audio Coding)`n A....D ac3                  ATSC A/52A (AC-3)`n A....D eac3                 ATSC A/52 E-AC-3"
+    Assert-True (Test-ListContainsName -Output $encoders -Name 'eac3') 'eac3 должен находиться'
+    Assert-True (Test-ListContainsName -Output $encoders -Name 'ac3') 'ac3 должен находиться'
+    Assert-True (Test-ListContainsName -Output $encoders -Name 'aac') 'aac должен находиться'
+    Assert-True (-not (Test-ListContainsName -Output $encoders -Name 'ac3_mf')) 'отсутствующий энкодер не должен находиться'
+}
+
+Test-Case 'Get-PreflightResult отмечает отсутствие обязательных компонентов' {
+    $result = Get-PreflightResult -FfmpegPath '' -FfprobePath '' -DoviToolPath ''
+    Assert-True (-not $result.Ok) 'при отсутствии ffmpeg preflight не должен проходить'
+    Assert-Equal 'FAIL' $result.Status 'итоговый статус при ошибках'
+    Assert-Equal 7 $result.Failures.Count 'количество ошибок обязательных компонентов'
+    Assert-Equal 1 $result.Warnings.Count 'dovi_tool должен давать предупреждение, а не ошибку'
+    Assert-Equal 'dovi_tool' $result.Warnings[0].Name 'предупреждение относится к dovi_tool'
+    Assert-Equal 8 $result.Checks.Count 'общее количество строк проверки'
+}
+
 Test-Case 'Format-ByteSize форматирует GiB' {
     Assert-Equal '1.50 GiB' (Format-ByteSize ([int64](1.5GB))) 'размер в GiB'
 }
