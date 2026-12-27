@@ -50,7 +50,8 @@ jobs:
             $oldPreference = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
             try {
-              return [string](& $cmd.Source -version 2>&1 | Select-Object -First 1)
+              $output = @(& $cmd.Source -version 2>&1)
+              return [string]($output | Select-Object -First 1)
             } finally {
               $ErrorActionPreference = $oldPreference
             }
@@ -73,7 +74,8 @@ jobs:
           Write-Host (Get-FfmpegVersionLine)
           $ffprobeCmd = Get-Command ffprobe -ErrorAction SilentlyContinue
           if (-not $ffprobeCmd) { throw 'ffprobe is not available' }
-          Write-Host ([string](& $ffprobeCmd.Source -version | Select-Object -First 1))
+          $ffprobeOutput = @(& $ffprobeCmd.Source -version 2>&1)
+          Write-Host ([string]($ffprobeOutput | Select-Object -First 1))
 
           if ((Get-FfmpegMajor) -lt 9) {
             throw 'FFmpeg 9.x is required for integration tests'
