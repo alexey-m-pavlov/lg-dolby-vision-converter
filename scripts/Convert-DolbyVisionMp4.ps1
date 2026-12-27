@@ -152,22 +152,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
-
-function Resolve-Tool {
-    param([string]$Name, [switch]$Optional)
-
-    $local = Join-Path $scriptDir ($Name + '.exe')
-    if (Test-Path -LiteralPath $local) { return $local }
-
-    foreach ($candidate in @($Name, ($Name + '.exe'))) {
-        $cmd = Get-Command $candidate -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($cmd) { return $cmd.Source }
-    }
-
-    if ($Optional) { return $null }
-
-    throw "Не найден $Name. Установите FFmpeg (ffmpeg + ffprobe) в PATH или положите .exe рядом со скриптом."
-}
+Import-Module -Name (Join-Path $scriptDir 'Common.psm1') -Force
 
 # При dot-source (например, для тестов) внешние инструменты не требуются.
 # Отсутствие инструментов не прерывает запуск: его показывает preflight/-SelfCheck.
@@ -178,6 +163,7 @@ if (-not $isDotSourced) {
     $script:DoviTool = Resolve-Tool 'dovi_tool' -Optional
 }
 
+# Форматирование команды для сообщений об ошибках и DryRun
 function Format-CommandLine {
     param([string]$Exe, [string[]]$Arguments)
 
@@ -187,40 +173,7 @@ function Format-CommandLine {
     return ('"{0}" {1}' -f $Exe, ($parts -join ' '))
 }
 
-function Invoke-Capture {
-    param([string]$Exe, [string[]]$Arguments)
-
-    # ffprobe/dovi_tool выводят UTF-8; в Windows PowerShell 5.1 stdout нативных
-    # команд иначе декодируется в OEM-кодировке (cp866/cp1252).
-    $oldEncoding = $null
-    $encodingChanged = $false
-    try {
-        $oldEncoding = [Console]::OutputEncoding
-        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-        $encodingChanged = $true
-    } catch {
-        $encodingChanged = $false
-    }
-
-    $old = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $output = & $Exe @Arguments 2>$null
-        $code = $LASTEXITCODE
-    } catch {
-        $output = @()
-        $code = -1
-    } finally {
-        $ErrorActionPreference = $old
-        if ($encodingChanged) {
-            try { [Console]::OutputEncoding = $oldEncoding } catch { }
-        }
-    }
-
-    $text = (@($output) | ForEach-Object { [string]$_ }) -join "`n"
-    return [pscustomobject]@{ ExitCode = $code; Output = $text }
-}
-
+# Разбор первой строки вывода инструмента с номером версии
 function Parse-ToolVersion {
     param([string]$Text)
 
@@ -242,6 +195,7 @@ function Parse-ToolVersion {
     return $null
 }
 
+# Проверка наличия имени в построчном списке ffmpeg (-bsfs/-encoders)
 function Test-ListContainsName {
     param([string]$Output, [string]$Name)
 
@@ -255,6 +209,7 @@ function Test-ListContainsName {
     return $false
 }
 
+# Создание строки результата preflight-проверки
 function New-PreflightCheck {
     param(
         [string]$Name,
@@ -271,6 +226,7 @@ function New-PreflightCheck {
     }
 }
 
+# Проверка окружения: версии, BSF, энкодеры и dovi_tool
 function Get-PreflightResult {
     param(
         [string]$FfmpegPath,
@@ -333,6 +289,7 @@ function Get-PreflightResult {
         if ($encRes.ExitCode -eq 0) { $encoderOutput = $encRes.Output }
     }
 
+    # Проверка bitstream-фильтров Dolby Vision в сборке ffmpeg
     $bsfChecks = @(
         @{ Name = 'BSF dovi_rpu'; Missing = 'не найден в сборке FFmpeg (нужен для Dolby Vision в MP4)' },
         @{ Name = 'BSF dovi_split'; Missing = 'не найден в сборке FFmpeg (нужен для HDR10 fallback)' }
@@ -349,6 +306,7 @@ function Get-PreflightResult {
         }
     }
 
+    # Проверка аудиоэнкодеров для перекодирования
     $encoderChecks = @(
         @{ Name = 'Энкодер eac3'; Token = 'eac3'; Missing = 'не найден в сборке FFmpeg (нужен для E-AC3)' },
         @{ Name = 'Энкодер ac3'; Token = 'ac3'; Missing = 'не найден в сборке FFmpeg (нужен для AC-3)' },
@@ -381,6 +339,7 @@ function Get-PreflightResult {
         }
     }
 
+    # Агрегация статуса, ошибок и предупреждений
     $failures = @($checks | Where-Object { $_.Status -eq 'FAIL' })
     $warnings = @($checks | Where-Object { $_.Status -eq 'WARN' })
     $status = 'OK'
@@ -396,6 +355,7 @@ function Get-PreflightResult {
     }
 }
 
+# Вывод таблицы preflight-проверки и итогового статуса
 function Show-PreflightResult {
     param($Result)
 
@@ -406,6 +366,7 @@ function Show-PreflightResult {
     $nameWidth += 2
 
     Write-Host ''
+    # Таблица компонентов с цветовой подсветкой статуса
     Write-Host 'Проверка окружения:' -ForegroundColor Cyan
     Write-Host ("{0,-$nameWidth} {1,-6} {2}" -f 'Компонент', 'Статус', 'Детали')
     Write-Host ("{0,-$nameWidth} {1,-6} {2}" -f ('-' * $nameWidth), ('-' * 6), ('-' * 6))
@@ -420,6 +381,7 @@ function Show-PreflightResult {
     }
 
     Write-Host ''
+    # Итоговая строка по общему статусу
     switch ($Result.Status) {
         'OK' {
             Write-Host 'Итог: OK — все обязательные компоненты доступны.' -ForegroundColor Green
@@ -435,6 +397,7 @@ function Show-PreflightResult {
     }
 }
 
+# Запуск внешней команды с выводом в консоль и проверкой кода возврата
 function Invoke-Native {
     param([string]$Exe, [string[]]$Arguments)
 
@@ -452,57 +415,7 @@ function Invoke-Native {
     }
 }
 
-function Get-MediaProbe {
-    param([string]$File)
-
-    $res = Invoke-Capture -Exe $script:Ffprobe -Arguments @(
-        '-v', 'error', '-print_format', 'json',
-        '-show_streams', '-show_format', '-i', $File
-    )
-
-    if ($res.ExitCode -ne 0 -or -not $res.Output) {
-        throw "ffprobe не смог прочитать файл: $File`n$($res.Output)"
-    }
-
-    return ($res.Output | ConvertFrom-Json)
-}
-
-function Get-DvProfile {
-    param($Probe, $Video, [string]$File)
-
-    # 1. Основной путь: DOVI configuration record из контейнера
-    $side = @($Video.side_data_list | Where-Object {
-        $_ -and ($_.side_data_type -match 'DOVI' -or ($_.PSObject.Properties.Name -contains 'dv_profile'))
-    })
-
-    if ($side.Count -gt 0 -and $null -ne $side[0].dv_profile) {
-        return [int]$side[0].dv_profile
-    }
-
-    # 2. Fallback: вытащить первый RPU через dovi_tool
-    if ($Video.codec_name -eq 'hevc' -and $script:DoviTool) {
-        $rpu = Join-Path ([IO.Path]::GetTempPath()) ('rpu_' + [guid]::NewGuid().ToString('N') + '.bin')
-        try {
-            $extract = Invoke-Capture -Exe $script:DoviTool -Arguments @(
-                'extract-rpu', '-l', '1', '-i', $File, '-o', $rpu
-            )
-
-            if ($extract.ExitCode -eq 0 -and (Test-Path -LiteralPath $rpu)) {
-                $info = Invoke-Capture -Exe $script:DoviTool -Arguments @('info', '-s', '-i', $rpu)
-                if ($info.Output -match 'Profile:\s*(\d+)') {
-                    return [int]$Matches[1]
-                }
-            }
-        } finally {
-            if (Test-Path -LiteralPath $rpu) {
-                Remove-Item -LiteralPath $rpu -Force -ErrorAction SilentlyContinue
-            }
-        }
-    }
-
-    return $null
-}
-
+# Проверка доступности bitstream-фильтра ffmpeg
 function Test-BsfAvailable {
     param([string]$Name)
 
@@ -511,6 +424,7 @@ function Test-BsfAvailable {
     return (($res.Output -split "`r?`n") -contains $Name)
 }
 
+# Разбор и валидация списка ID дорожек из аргументов
 function Get-TrackIdList {
     param(
         [string[]]$Values,
@@ -534,6 +448,7 @@ function Get-TrackIdList {
     return $ids
 }
 
+# Человекочитаемое название кодека субтитров
 function Get-SubtitleCodecLabel {
     param([string]$Codec)
 
@@ -545,6 +460,7 @@ function Get-SubtitleCodecLabel {
     }
 }
 
+# Форматирование размера в GiB/MiB/KiB
 function Format-ByteSize {
     param([long]$Bytes)
 
@@ -557,6 +473,7 @@ function Format-ByteSize {
     return [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:N2} KiB', ($Bytes / 1KB))
 }
 
+# Определение свободного места на диске для пути
 function Get-FreeSpaceBytes {
     param([string]$Path)
 
@@ -577,6 +494,7 @@ function Get-FreeSpaceBytes {
     }
 }
 
+# Проверка достаточности свободного места с понятной ошибкой
 function Assert-FreeSpace {
     param(
         [string]$Path,
@@ -595,6 +513,7 @@ function Assert-FreeSpace {
     }
 }
 
+# Очистка осиротевших временных каталогов .dovi_tmp_*
 function Remove-OrphanedTempDirs {
     param(
         [string[]]$Roots,
@@ -636,6 +555,7 @@ function Remove-OrphanedTempDirs {
     return $removed
 }
 
+# Разбор частоты кадров в виде дроби или числа
 function Parse-FrameRate {
     param([string]$Value)
 
@@ -660,6 +580,7 @@ function Parse-FrameRate {
     return ($num / $den)
 }
 
+# Определение VFR-источника по avg_frame_rate и r_frame_rate
 function Test-VfrVideo {
     param($Video)
 
@@ -670,6 +591,7 @@ function Test-VfrVideo {
     return (([Math]::Abs($avg - $r) / $r) -gt 0.005)
 }
 
+# Пост-проверка выходного MP4 по данным ffprobe
 function Test-OutputResult {
     param(
         [string]$File,
@@ -682,7 +604,7 @@ function Test-OutputResult {
     )
 
     # Пост-проверка выходного MP4 по данным ffprobe
-    $probe = Get-MediaProbe -File $File
+    $probe = Get-MediaProbe -File $File -FfprobePath $script:Ffprobe
     $problems = @()
 
     $outVideo = @($probe.streams | Where-Object {
@@ -698,6 +620,7 @@ function Test-OutputResult {
         }
     }
 
+    # Проверка видеокодека
     $outCodec = [string]$outVideo.codec_name
     $expectedCodec = [string]$SourceVideo.codec_name
     if ($expectedCodec -eq 'hevc') {
@@ -718,6 +641,7 @@ function Test-OutputResult {
         $profile = [int]$doviSide.dv_profile
     }
 
+    # Проверка тега видео и записи DOVI configuration record
     if ($ExpectDv) {
         if (@('dvh1', 'dvhe') -notcontains $outTag) {
             $problems += ("тег видеопотока '{0}', ожидался 'dvh1' или 'dvhe'" -f $outTag)
@@ -738,6 +662,7 @@ function Test-OutputResult {
         }
     }
 
+    # Проверка количества аудио- и субтитровых дорожек
     $audioCount = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' }).Count
     if ($audioCount -ne $ExpectedAudioCount) {
         $problems += ("аудиодорожек {0}, ожидалось {1}" -f $audioCount, $ExpectedAudioCount)
@@ -748,6 +673,7 @@ function Test-OutputResult {
         $problems += ("субтитров {0}, ожидалось {1}" -f $subtitleCount, $ExpectedSubtitleCount)
     }
 
+    # Формирование итогового результата проверки
     $summaryParts = @(("видео {0}" -f $outCodec))
     if ($outTag) { $summaryParts += ("тег {0}" -f $outTag) }
     if ($ExpectDv) {
@@ -768,11 +694,12 @@ function Test-OutputResult {
     }
 }
 
+# Конвертация одного MKV в MP4 с выбором дорожек и проверкой
 function Convert-OneFile {
     param([System.IO.FileInfo]$File, [string]$InputRoot)
 
     # Читаем метаданные и выбираем основной видеопоток
-    $probe = Get-MediaProbe -File $File.FullName
+    $probe = Get-MediaProbe -File $File.FullName -FfprobePath $script:Ffprobe
 
     $video = @($probe.streams | Where-Object {
         $_.codec_type -eq 'video' -and -not ($_.disposition -and $_.disposition.attached_pic -eq 1)
@@ -781,7 +708,7 @@ function Convert-OneFile {
     if (-not $video) { throw 'В файле нет видеопотока.' }
 
     # Определяем профиль Dolby Vision: из контейнера или через RPU
-    $dvProfile = Get-DvProfile -Probe $probe -Video $video -File $File.FullName
+    $dvProfile = Get-DvProfile -Probe $probe -Video $video -File $File.FullName -DoviToolPath $script:DoviTool
 
     $audioStreams = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' })
 
@@ -973,6 +900,7 @@ function Convert-OneFile {
         }
     }
 
+    # Временный каталог и промежуточные HEVC-файлы создаются только для Profile 7
     $tempDirCreated = $null
 
     try {
@@ -1034,7 +962,7 @@ function Convert-OneFile {
             } else {
                 Invoke-Native -Exe $script:DoviTool -Arguments $doviArgs
 
-                # source.hevc больше не нужен — освобождаем место до сборки MP4
+                # Удаляем промежуточный source.hevc после dovi_tool для экономии места
                 if (Test-Path -LiteralPath $hevcIn) {
                     Remove-Item -LiteralPath $hevcIn -Force -ErrorAction SilentlyContinue
                 }
@@ -1156,6 +1084,7 @@ function Convert-OneFile {
         # Видео всегда копируем, без перекодирования
         $ffArgs += @('-c:v', 'copy')
 
+        # Выбор видеотега: dvh1/dvhe для Dolby Vision, hvc1 для обычного HEVC
         $isDv = ($null -ne $dvProfile) -or $willConvert
         $outTag = $null
 
@@ -1236,6 +1165,7 @@ function Convert-OneFile {
             }
         }
     } finally {
+        # Гарантированная очистка временного каталога
         if ($tempDirCreated -and (Test-Path -LiteralPath $tempDirCreated)) {
             Remove-Item -LiteralPath $tempDirCreated -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -1270,6 +1200,7 @@ foreach ($preflightWarning in $preflight.Warnings) {
     Write-Warning ("Проверка окружения: {0} — {1}" -f $preflightWarning.Name, $preflightWarning.Details)
 }
 
+# Определение входного файла или папки и сбор списка MKV
 $inputItem = Get-Item -LiteralPath $Path
 $inputRoot = $null
 
@@ -1309,6 +1240,7 @@ if ($cleanupRoots.Count -gt 0) {
     }
 }
 
+# Пакетная обработка файлов с подсчётом успехов и ошибок
 $ok = 0
 $fail = 0
 
@@ -1326,5 +1258,6 @@ for ($i = 0; $i -lt $files.Count; $i++) {
     }
 }
 
+# Итоговая сводка и код возврата
 Write-Host ("Готово: успешно {0}, ошибок {1}." -f $ok, $fail)
 if ($fail -gt 0) { exit 1 }

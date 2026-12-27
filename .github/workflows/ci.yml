@@ -19,7 +19,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $failed = $false
-          $files = @(Get-ChildItem -Path scripts, tests -Recurse -File -Filter '*.ps1' | Sort-Object FullName)
+          $files = @(Get-ChildItem -Path scripts, tests -Recurse -File |
+            Where-Object { @('.ps1', '.psm1') -contains $_.Extension.ToLowerInvariant() } |
+            Sort-Object FullName)
 
           foreach ($file in $files) {
             $tokens = $null
