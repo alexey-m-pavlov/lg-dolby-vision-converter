@@ -239,6 +239,16 @@ Test-Case 'Get-LgVideoVerdict: Profile 7 требует конвертацию �
     Assert-Match $verdict 'remux в MP4' 'remux в MP4'
 }
 
+Test-Case 'Get-LgVideoVerdict: профили вне 5/7/8 явно не поддерживаются LG' {
+    foreach ($profile in @(4, 6, 9)) {
+        $verdict = Get-LgVideoVerdict (New-DvInfoForTest -Profile $profile -ProfileLabel ([string]$profile) -ContainerKind 'MP4' -CodecTag 'dvh1')
+        Assert-Match $verdict ("Profile {0} не поддерживается LG" -f $profile) 'вердикт называет неподдерживаемый профиль'
+        Assert-Match $verdict 'Profile 5 и 8\.x' 'вердикт перечисляет поддерживаемые профили'
+        Assert-Match $verdict 'рекомендуется' 'вердикт содержит рекомендацию'
+        Assert-True ($verdict -notmatch '^OK') 'неподдерживаемый профиль не должен получать OK'
+    }
+}
+
 Test-Case 'Get-LgVideoVerdict: без DV и таймаут fallback' {
     $noDv = Get-LgVideoVerdict (New-DvInfoForTest -HasDv $false -Profile $null)
     Assert-Match $noDv 'без Dolby Vision' 'вердикт для файла без DV'

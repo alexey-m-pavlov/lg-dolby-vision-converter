@@ -470,6 +470,8 @@ function Get-LgVideoVerdict {
     $configValid = ($DvInfo.PSObject.Properties['ConfigValid'] -and [bool]$DvInfo.ConfigValid)
     $incomplete = ($DvInfo.PSObject.Properties['CheckIncomplete'] -and [bool]$DvInfo.CheckIncomplete)
 
+    $supportedText = Get-LgSupportedDvProfilesText
+
     if (-not $DvInfo.HasDv) {
         if ($incomplete) {
             return 'Dolby Vision не подтверждён — проверка RPU через dovi_tool прервана по таймауту'
@@ -478,12 +480,12 @@ function Get-LgVideoVerdict {
     }
     if ($null -eq $DvInfo.Profile) {
         if ($kind -eq 'MKV') {
-            return 'Dolby Vision обнаружен, но профиль не определён — проверьте RPU через dovi_tool'
+            return ("Dolby Vision обнаружен, но профиль не определён — проверьте RPU через dovi_tool; поддерживаемые LG профили: {0}" -f $supportedText)
         }
         if ($tag -and -not $hasConfig) {
-            return ("Dolby Vision: тег '{0}' есть, но DOVI configuration record и профиль отсутствуют — требуется корректный remux в MP4" -f $tag)
+            return ("Dolby Vision: тег '{0}' есть, но DOVI configuration record и профиль отсутствуют — требуется корректный remux в MP4; поддерживаемые LG профили: {1}" -f $tag, $supportedText)
         }
-        return 'Dolby Vision обнаружен, но профиль не определён'
+        return ("Dolby Vision обнаружен, но профиль не определён — проверьте DOVI configuration record; поддерживаемые LG профили: {0}" -f $supportedText)
     }
 
     switch ([int]$DvInfo.Profile) {
@@ -497,7 +499,12 @@ function Get-LgVideoVerdict {
             return Get-LgRemuxVerdict -DvInfo $DvInfo -Kind $kind -Tag $tag -HasConfig $hasConfig -ConfigValid $configValid
         }
         default {
-            return ('Profile {0} — совместимость с LG не гарантирована' -f $DvInfo.Profile)
+            $label = if ($DvInfo.PSObject.Properties['ProfileLabel'] -and $DvInfo.ProfileLabel) {
+                [string]$DvInfo.ProfileLabel
+            } else {
+                [string]$DvInfo.Profile
+            }
+            return ('Profile {0} не поддерживается LG как Dolby Vision — поддерживаемые LG профили: {1}; рекомендуется использовать исходник с Profile 5 или 8.x либо выполнить преобразование профиля' -f $label, $supportedText)
         }
     }
 }
@@ -671,11 +678,12 @@ function Get-FileInspection {
     $warnings = @()
     if ($dvInfo.HasDv) {
         if ($null -eq $dvInfo.Profile) {
-            $warnings += 'профиль Dolby Vision не определён'
+            $warnings += ('профиль Dolby Vision не определён — поддерживаемые LG профили: {0}; проверьте файл через dovi_tool или DOVI configuration record' -f (Get-LgSupportedDvProfilesText))
         } elseif ($dvInfo.Profile -eq 7) {
             $warnings += 'требуется P7 → P8.1'
         } elseif ($dvInfo.Profile -ne 5 -and $dvInfo.Profile -ne 8) {
-            $warnings += ('профиль DV {0} не гарантирует совместимость с LG' -f $dvInfo.Profile)
+            $profileLabel = if ($dvInfo.ProfileLabel) { [string]$dvInfo.ProfileLabel } else { [string]$dvInfo.Profile }
+            $warnings += ('профиль DV {0} не поддерживается LG — поддерживаемые LG профили: {1}; рекомендуется использовать исходник с Profile 5 или 8.x' -f $profileLabel, (Get-LgSupportedDvProfilesText))
         }
         if ($videoInfo.Codec -ne 'hevc') {
             $warnings += ('Dolby Vision в неподдерживаемом кодеке {0}' -f $videoInfo.Codec)
@@ -792,6 +800,7 @@ function Show-FileInspection {
     }
     Write-Host ("  HDR10: {0}" -f $v.Hdr10)
     Write-Host ("  LG / MP4: {0}" -f $Info.LgVerdict)
+    Write-Host ("  Поддерживаемые LG профили: {0}" -f (Get-LgSupportedDvProfilesText))
     Write-Host ''
 
     # Аудио

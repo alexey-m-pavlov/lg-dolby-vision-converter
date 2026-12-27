@@ -91,6 +91,38 @@ Test-Case 'Get-PreflightResult отмечает отсутствие обяза�
     Assert-Equal 8 $result.Checks.Count 'общее количество строк проверки'
 }
 
+Test-Case 'Get-DvProfileSupport классифицирует профили Dolby Vision для LG' {
+    Assert-Equal 'supported' (Get-DvProfileSupport -Profile 5).Status 'Profile 5 поддерживается напрямую'
+    Assert-Equal 'supported' (Get-DvProfileSupport -Profile 8).Status 'Profile 8.x поддерживается напрямую'
+    Assert-Equal 'convert' (Get-DvProfileSupport -Profile 7).Status 'Profile 7 требует преобразования'
+    Assert-Equal 'unsupported' (Get-DvProfileSupport -Profile 4).Status 'Profile 4 не поддерживается'
+    Assert-Equal 'unsupported' (Get-DvProfileSupport -Profile 6).Status 'Profile 6 не поддерживается'
+    Assert-Equal 'unsupported' (Get-DvProfileSupport -Profile 9).Status 'Profile 9 не поддерживается'
+    Assert-Equal 'unknown' (Get-DvProfileSupport -Profile $null).Status 'неопределённый профиль'
+    Assert-True ((Get-LgSupportedDvProfilesText) -match 'Profile 5 и 8\.x') 'текст поддерживаемых профилей'
+}
+
+Test-Case 'Assert-LgDvProfileSupported отклоняет неподдерживаемые и неизвестные профили DV' {
+    $supported5 = [pscustomobject]@{ HasDv = $true; Profile = 5; ProfileLabel = '5' }
+    $supported8 = [pscustomobject]@{ HasDv = $true; Profile = 8; ProfileLabel = '8.1' }
+    $convert7 = [pscustomobject]@{ HasDv = $true; Profile = 7; ProfileLabel = '7' }
+    $noDv = [pscustomobject]@{ HasDv = $false; Profile = $null; ProfileLabel = $null }
+    $unsupported = [pscustomobject]@{ HasDv = $true; Profile = 4; ProfileLabel = '4' }
+    $unknown = [pscustomobject]@{ HasDv = $true; Profile = $null; ProfileLabel = $null }
+
+    Assert-LgDvProfileSupported -DvInfo $supported5
+    Assert-LgDvProfileSupported -DvInfo $supported8
+    Assert-LgDvProfileSupported -DvInfo $convert7
+    Assert-LgDvProfileSupported -DvInfo $noDv
+
+    Assert-Throws -Message 'неподдерживаемый профиль' -Pattern 'Profile 4 не поддерживается LG.*Profile 5 и 8\.x.*Рекомендация' -Body {
+        Assert-LgDvProfileSupported -DvInfo $unsupported
+    }
+    Assert-Throws -Message 'неопределённый профиль' -Pattern 'профиль не определён.*Profile 5 и 8\.x.*Рекомендация' -Body {
+        Assert-LgDvProfileSupported -DvInfo $unknown
+    }
+}
+
 Test-Case 'Format-ByteSize форматирует GiB' {
     Assert-Equal '1.50 GiB' (Format-ByteSize ([int64](1.5GB))) 'размер в GiB'
 }
