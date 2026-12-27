@@ -1,0 +1,566 @@
+﻿# Интеграционные тесты конвертера и инспектора на синтетических медиафайлах.
+# Запуск: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMedia.ps1
+
+$ErrorActionPreference = 'Stop'
+
+try {
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+} catch { }
+
+$script:RepoRoot = Split-Path -Parent $PSScriptRoot
+$script:ConverterPath = Join-Path (Join-Path $script:RepoRoot 'scripts') 'Convert-DolbyVisionMp4.ps1'
+$script:InspectorPath = Join-Path (Join-Path $script:RepoRoot 'scripts') 'Get-DolbyVisionInfo.ps1'
+$script:MockRoot = Join-Path $PSScriptRoot 'mocks'
+$script:PsExe = (Get-Process -Id $PID).Path
+
+$script:Passed = 0
+$script:Failed = 0
+
+function Invoke-External {
+    param(
+        [string]$Exe,
+        [string[]]$Arguments
+    )
+
+    $oldPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & $Exe @Arguments 2>&1
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $oldPreference
+    }
+
+    return [pscustomobject]@{
+        ExitCode = $code
+        Output   = ((@($output) | ForEach-Object { [string]$_ }) -join "`n")
+    }
+}
+
+function Resolve-RealTool {
+    param([string]$Name)
+
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $cmd) {
+        throw ("Не найден {0}. Установите FFmpeg и добавьте его в PATH." -f $Name)
+    }
+    return $cmd.Source
+}
+
+$script:RealFfmpeg = Resolve-RealTool 'ffmpeg'
+$script:RealFfprobe = Resolve-RealTool 'ffprobe'
+
+$versionCheck = Invoke-External -Exe $script:RealFfmpeg -Arguments @('-version')
+if ($versionCheck.ExitCode -ne 0 -or $versionCheck.Output -notmatch 'ffmpeg version (\d+)') {
+    throw ("Не удалось определить версию ffmpeg: {0}" -f $versionCheck.Output)
+}
+if ([int]$Matches[1] -lt 9) {
+    throw ("Для интеграционных тестов требуется FFmpeg 9.x, найден ffmpeg {0}.x." -f $Matches[1])
+}
+
+function Invoke-ScriptCapture {
+    param(
+        [string]$ScriptPath,
+        [string[]]$Arguments,
+        [string[]]$MockDirs = @(),
+        [hashtable]$Environment = @{}
+    )
+
+    $savedEnvironment = @{}
+    foreach ($key in @($Environment.Keys)) {
+        $savedEnvironment[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+        [Environment]::SetEnvironmentVariable($key, [string]$Environment[$key], 'Process')
+    }
+
+    $savedEncoding = $null
+    try {
+        $savedEncoding = [Console]::OutputEncoding
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    } catch {
+        $savedEncoding = $null
+    }
+
+    $mockArgsFile = Join-Path ([IO.Path]::GetTempPath()) ('dovi_mock_args_' + [guid]::NewGuid().ToString('N') + '.txt')
+    $savedArgsFile = [Environment]::GetEnvironmentVariable('GR_TEST_MOCK_ARGS_FILE', 'Process')
+    [Environment]::SetEnvironmentVariable('GR_TEST_MOCK_ARGS_FILE', $mockArgsFile, 'Process')
+
+    $savedPath = $env:PATH
+    $code = -1
+    $output = @()
+    try {
+        if ($MockDirs.Count -gt 0) {
+            $resolvedMocks = @()
+            foreach ($dir in $MockDirs) {
+                $resolvedMocks += (Resolve-Path -LiteralPath $dir).ProviderPath
+            }
+            $env:PATH = (($resolvedMocks -join ';') + ';' + $savedPath)
+        }
+
+        $oldPreference = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $output = & $script:PsExe -NoProfile -ExecutionPolicy Bypass -File $ScriptPath @Arguments 2>&1
+            $code = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $oldPreference
+        }
+    } finally {
+        $env:PATH = $savedPath
+        [Environment]::SetEnvironmentVariable('GR_TEST_MOCK_ARGS_FILE', $savedArgsFile, 'Process')
+        if (Test-Path -LiteralPath $mockArgsFile) {
+            Remove-Item -LiteralPath $mockArgsFile -Force -ErrorAction SilentlyContinue
+        }
+        if ($null -ne $savedEncoding) {
+            try { [Console]::OutputEncoding = $savedEncoding } catch { }
+        }
+        foreach ($key in @($savedEnvironment.Keys)) {
+            [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key], 'Process')
+        }
+    }
+
+    return [pscustomobject]@{
+        ExitCode = $code
+        Output   = ((@($output) | ForEach-Object { [string]$_ }) -join "`n")
+    }
+}
+
+function Get-RealProbe {
+    param([string]$File)
+
+    $res = Invoke-External -Exe $script:RealFfprobe -Arguments @(
+        '-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', '-i', $File
+    )
+    if ($res.ExitCode -ne 0 -or -not $res.Output) {
+        throw ("ffprobe не смог прочитать '{0}': {1}" -f $File, $res.Output)
+    }
+    return ($res.Output | ConvertFrom-Json)
+}
+
+function ConvertFrom-JsonOutput {
+    param([string]$Text)
+
+    $raw = $Text | ConvertFrom-Json
+    if ($null -eq $raw) { return @() }
+    if ($raw -is [System.Array]) { return $raw }
+    return @($raw)
+}
+
+function Test-Case {
+    param([string]$Name, [scriptblock]$Body)
+
+    try {
+        & $Body
+        $script:Passed++
+        Write-Host ("PASS: {0}" -f $Name) -ForegroundColor Green
+    } catch {
+        $script:Failed++
+        Write-Host ("FAIL: {0} — {1}" -f $Name, $_.Exception.Message) -ForegroundColor Red
+    }
+}
+
+function Assert-True {
+    param([bool]$Condition, [string]$Message)
+    if (-not $Condition) { throw $Message }
+}
+
+function Assert-Equal {
+    param($Expected, $Actual, [string]$Message)
+    if ($Expected -ne $Actual) {
+        throw ("{0}: ожидалось '{1}', получено '{2}'" -f $Message, $Expected, $Actual)
+    }
+}
+
+function Assert-Match {
+    param([string]$Text, [string]$Pattern, [string]$Message)
+    if ($Text -notmatch $Pattern) {
+        throw ("{0}: вывод не соответствует шаблону '{1}': {2}" -f $Message, $Pattern, $Text)
+    }
+}
+
+function Assert-OutputSuccess {
+    param($Result, [string]$Message)
+    Assert-Equal 0 $Result.ExitCode ("{0}; вывод:`n{1}" -f $Message, $Result.Output)
+}
+
+function New-MultiAudioFixture {
+    param([string]$Path)
+
+    $ffmpegArgs = @(
+        '-hide_banner', '-loglevel', 'error', '-y',
+        '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24:duration=1',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=1',
+        '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=48000:duration=1',
+        '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=48000:duration=1',
+        '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '3:a',
+        '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error', '-pix_fmt', 'yuv420p',
+        '-c:a:0', 'aac', '-ac:a:0', '2', '-b:a:0', '96k',
+        '-c:a:1', 'ac3', '-ac:a:1', '6', '-b:a:1', '384k',
+        '-c:a:2', 'flac', '-ac:a:2', '2',
+        '-metadata:s:a:0', 'language=eng',
+        '-metadata:s:a:0', 'title=English AAC',
+        '-metadata:s:a:1', 'language=rus',
+        '-metadata:s:a:1', 'title=Russian AC3',
+        '-metadata:s:a:2', 'language=jpn',
+        '-metadata:s:a:2', 'title=Japanese FLAC',
+        $Path
+    )
+    $res = Invoke-External -Exe $script:RealFfmpeg -Arguments $ffmpegArgs
+    if ($res.ExitCode -ne 0) {
+        throw ("Не удалось создать синтетический MKV с аудиодорожками: {0}" -f $res.Output)
+    }
+}
+
+function New-SubtitleFixture {
+    param([string]$Path)
+
+    $srtPath = $Path + '.srt'
+    $srt = @(
+        '1',
+        '00:00:00,000 --> 00:00:01,000',
+        'Hello synthetic subtitles',
+        ''
+    ) -join "`r`n"
+    Set-Content -LiteralPath $srtPath -Value $srt -Encoding Ascii
+
+    try {
+        $ffmpegArgs = @(
+            '-hide_banner', '-loglevel', 'error', '-y',
+            '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24:duration=1',
+            '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=1',
+            '-i', $srtPath,
+            '-map', '0:v', '-map', '1:a', '-map', '2:s',
+            '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error', '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac', '-ac', '2', '-b:a', '96k',
+            '-c:s', 'srt',
+            '-metadata:s:s:0', 'language=rus',
+            '-metadata:s:s:0', 'title=Russian subtitles',
+            $Path
+        )
+        $res = Invoke-External -Exe $script:RealFfmpeg -Arguments $ffmpegArgs
+        if ($res.ExitCode -ne 0) {
+            throw ("Не удалось создать синтетический MKV с субтитрами: {0}" -f $res.Output)
+        }
+    } finally {
+        Remove-Item -LiteralPath $srtPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+$script:TempRoot = Join-Path ([IO.Path]::GetTempPath()) ('dovi_media_tests_' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $script:TempRoot -Force | Out-Null
+
+$exitCode = 0
+try {
+    $multiMkv = Join-Path $script:TempRoot 'multi.mkv'
+    $subtitleMkv = Join-Path $script:TempRoot 'subtitles.mkv'
+    New-MultiAudioFixture -Path $multiMkv
+    New-SubtitleFixture -Path $subtitleMkv
+
+    Test-Case 'ffmpeg lavfi создаёт синтетические MKV с нужными дорожками' {
+        Assert-True (Test-Path -LiteralPath $multiMkv) 'нет multi.mkv'
+        Assert-True (Test-Path -LiteralPath $subtitleMkv) 'нет subtitles.mkv'
+
+        $multiProbe = Get-RealProbe -File $multiMkv
+        $multiVideo = @($multiProbe.streams | Where-Object { $_.codec_type -eq 'video' })[0]
+        $multiAudio = @($multiProbe.streams | Where-Object { $_.codec_type -eq 'audio' })
+        Assert-Equal 'hevc' $multiVideo.codec_name 'видеокодек multi.mkv'
+        Assert-Equal 3 $multiAudio.Count 'число аудиодорожек multi.mkv'
+        Assert-Equal 'aac,ac3,flac' (($multiAudio | ForEach-Object { $_.codec_name }) -join ',') 'кодеки аудио multi.mkv'
+
+        $subProbe = Get-RealProbe -File $subtitleMkv
+        $subs = @($subProbe.streams | Where-Object { $_.codec_type -eq 'subtitle' })
+        Assert-Equal 1 $subs.Count 'число субтитров subtitles.mkv'
+        Assert-Equal 'subrip' $subs[0].codec_name 'кодек субтитров subtitles.mkv'
+    }
+
+    Test-Case 'MKV с несколькими аудиодорожками: совместимые копируются, FLAC → E-AC3' {
+        $outDir = Join-Path $script:TempRoot 'out_multi'
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir
+        )
+        Assert-OutputSuccess $res 'конвертация multi.mkv'
+
+        $outFile = Join-Path $outDir 'multi_dv.mp4'
+        Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 не создан'
+
+        $probe = Get-RealProbe -File $outFile
+        $video = @($probe.streams | Where-Object { $_.codec_type -eq 'video' })[0]
+        $audios = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' })
+        Assert-Equal 'hevc' $video.codec_name 'видеокодек результата'
+        Assert-Equal 'hvc1' $video.codec_tag_string 'тег HEVC без DV'
+        Assert-Equal 3 $audios.Count 'число аудиодорожек результата'
+        Assert-Equal 'aac' $audios[0].codec_name 'AAC скопирован'
+        Assert-Equal 'ac3' $audios[1].codec_name 'AC3 скопирован'
+        Assert-Equal 'eac3' $audios[2].codec_name 'FLAC перекодирован в E-AC3'
+        Assert-Equal 2 ([int]$audios[2].channels) 'каналы E-AC3'
+        Assert-Match $res.Output 'Проверка: OK' 'строка пост-проверки'
+    }
+
+    Test-Case 'MKV с текстовыми субтитрами: subrip → mov_text с языком и названием' {
+        $outDir = Join-Path $script:TempRoot 'out_subtitles'
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $subtitleMkv, '-OutDir', $outDir
+        )
+        Assert-OutputSuccess $res 'конвертация subtitles.mkv'
+
+        $outFile = Join-Path $outDir 'subtitles_dv.mp4'
+        Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 с субтитрами не создан'
+
+        $probe = Get-RealProbe -File $outFile
+        $subs = @($probe.streams | Where-Object { $_.codec_type -eq 'subtitle' })
+        Assert-Equal 1 $subs.Count 'число субтитров результата'
+        Assert-Equal 'mov_text' $subs[0].codec_name 'кодек субтитров результата'
+        Assert-Equal 'rus' $subs[0].tags.language 'язык субтитров'
+
+        $title = ''
+        if ($subs[0].tags) {
+            if ($subs[0].tags.title) { $title = [string]$subs[0].tags.title }
+            elseif ($subs[0].tags.handler_name) { $title = [string]$subs[0].tags.handler_name }
+        }
+        Assert-Equal 'Russian subtitles' $title 'название субтитров'
+    }
+
+    Test-Case 'Инспектор в JSON: файл без DV, аудио и субтитры' {
+        $res = Invoke-ScriptCapture -ScriptPath $script:InspectorPath -Arguments @(
+            '-Path', $multiMkv, '-Json', '-NoDoviTool'
+        )
+        Assert-OutputSuccess $res 'инспектор multi.mkv -Json'
+        $parsed = @(ConvertFrom-JsonOutput $res.Output)
+        Assert-Equal 1 $parsed.Count 'число записей JSON'
+        $info = $parsed[0]
+        Assert-True (-not [bool]$info.DolbyVision.HasDv) 'DV не должен обнаруживаться'
+        Assert-Match ([string]$info.LgVerdict) 'без Dolby Vision' 'вердикт для файла без DV'
+        Assert-Equal 'hevc' ([string]$info.Video.Codec) 'видеокодек в JSON'
+        $infoAudios = @($info.Audios)
+        Assert-Equal 3 $infoAudios.Count 'число аудио в JSON'
+        Assert-Equal 'aac,ac3,flac' (($infoAudios | ForEach-Object { $_.Codec }) -join ',') 'кодеки аудио в JSON'
+        Assert-True (-not [bool]$infoAudios[2].Compatible) 'FLAC помечен несовместимым'
+        Assert-True ([bool]$info.HasIncompatibleAudio) 'флаг несовместимого аудио'
+        $infoSubtitles = @($info.Subtitles)
+        Assert-Equal 0 $infoSubtitles.Count 'субтитров в JSON нет'
+
+        $subRes = Invoke-ScriptCapture -ScriptPath $script:InspectorPath -Arguments @(
+            '-Path', $subtitleMkv, '-Json', '-NoDoviTool'
+        )
+        Assert-OutputSuccess $subRes 'инспектор subtitles.mkv -Json'
+        $subParsed = @(ConvertFrom-JsonOutput $subRes.Output)
+        Assert-Equal 1 $subParsed.Count 'число записей JSON для субтитров'
+        $subInfo = $subParsed[0]
+        $subTracks = @($subInfo.Subtitles)
+        Assert-Equal 1 $subTracks.Count 'число субтитров в JSON'
+        Assert-Equal 'subrip' ([string]$subTracks[0].Codec) 'кодек субтитров в JSON'
+        Assert-True ([bool]$subTracks[0].Compatible) 'SRT совместим с MP4'
+        Assert-Match ([string]$subTracks[0].Mp4Action) 'mov_text' 'действие для SRT'
+    }
+
+    Test-Case '-DryRun печатает команды и не создаёт выходной файл' {
+        $outDir = Join-Path $script:TempRoot 'out_dryrun'
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir, '-DryRun'
+        )
+        Assert-OutputSuccess $res 'DryRun multi.mkv'
+        Assert-Match $res.Output 'ffmpeg' 'в выводе должна быть команда ffmpeg'
+        Assert-Match $res.Output '\-c:v\s+copy' 'в команде должно быть копирование видео'
+        Assert-Match $res.Output 'multi_dv\.mp4' 'в команде должен быть выходной файл'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'multi_dv.mp4'))) 'DryRun не должен создавать MP4'
+    }
+
+    Test-Case '-AudioTracks выбирает указанные аудиодорожки' {
+        $probe = Get-RealProbe -File $multiMkv
+        $audios = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' })
+        $idFirst = [int]$audios[0].index
+        $idThird = [int]$audios[2].index
+
+        $outDir = Join-Path $script:TempRoot 'out_tracks'
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir, '-AudioTracks', ("{0},{1}" -f $idFirst, $idThird)
+        )
+        Assert-OutputSuccess $res 'конвертация с -AudioTracks'
+
+        $outFile = Join-Path $outDir 'multi_dv.mp4'
+        Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 с выбранными дорожками не создан'
+        $outProbe = Get-RealProbe -File $outFile
+        $outAudios = @($outProbe.streams | Where-Object { $_.codec_type -eq 'audio' })
+        Assert-Equal 2 $outAudios.Count 'число выбранных аудиодорожек'
+        Assert-Equal 'aac,eac3' (($outAudios | ForEach-Object { $_.codec_name }) -join ',') 'кодеки выбранных дорожек'
+    }
+
+    Test-Case 'Неверные ID аудио и субтитров дают понятные ошибки' {
+        $outDirMissingAudio = Join-Path $script:TempRoot 'out_bad_audio_id'
+        $resAudio = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDirMissingAudio, '-AudioTracks', '999'
+        )
+        Assert-True ($resAudio.ExitCode -ne 0) 'отсутствующий ID аудио должен давать ошибку'
+        Assert-Match $resAudio.Output 'Аудиодорожка с ID 999 не найдена' 'ошибка отсутствующего аудио'
+        Assert-Match $resAudio.Output 'Доступные ID' 'список доступных ID аудио'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDirMissingAudio 'multi_dv.mp4'))) 'MP4 не должен создаваться'
+
+        $outDirBadAudio = Join-Path $script:TempRoot 'out_bad_audio_token'
+        $resBadAudio = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDirBadAudio, '-AudioTracks', 'abc'
+        )
+        Assert-True ($resBadAudio.ExitCode -ne 0) 'некорректный ID аудио должен давать ошибку'
+        Assert-Match $resBadAudio.Output 'Некорректный ID аудиодорожки: abc' 'ошибка формата аудио ID'
+
+        $outDirMissingSub = Join-Path $script:TempRoot 'out_bad_sub_id'
+        $resSub = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $subtitleMkv, '-OutDir', $outDirMissingSub, '-SubtitleTracks', '999'
+        )
+        Assert-True ($resSub.ExitCode -ne 0) 'отсутствующий ID субтитра должен давать ошибку'
+        Assert-Match $resSub.Output 'Субтитр с ID 999 не найден' 'ошибка отсутствующего субтитра'
+
+        $outDirBadSub = Join-Path $script:TempRoot 'out_bad_sub_token'
+        $resBadSub = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $subtitleMkv, '-OutDir', $outDirBadSub, '-SubtitleTracks', 'abc'
+        )
+        Assert-True ($resBadSub.ExitCode -ne 0) 'некорректный ID субтитра должен давать ошибку'
+        Assert-Match $resBadSub.Output 'Некорректный ID субтитра: abc' 'ошибка формата ID субтитра'
+    }
+
+    Test-Case 'Ошибки чтения: повреждённый файл и отсутствующий путь' {
+        $brokenFile = Join-Path $script:TempRoot 'broken.mkv'
+        Set-Content -LiteralPath $brokenFile -Value 'this is not a media file' -Encoding Ascii
+
+        $outDir = Join-Path $script:TempRoot 'out_broken'
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $brokenFile, '-OutDir', $outDir
+        )
+        Assert-True ($res.ExitCode -ne 0) 'повреждённый файл должен давать ошибку'
+        Assert-Match $res.Output 'ffprobe не смог прочитать файл' 'сообщение об ошибке чтения'
+        Assert-Match $res.Output 'ОШИБКА:' 'строка ошибки в выводе конвертера'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'broken_dv.mp4'))) 'MP4 для повреждённого файла не создаётся'
+
+        $resInspector = Invoke-ScriptCapture -ScriptPath $script:InspectorPath -Arguments @(
+            '-Path', $brokenFile, '-Json', '-NoDoviTool'
+        )
+        Assert-True ($resInspector.ExitCode -ne 0) 'инспектор должен вернуть ошибку для повреждённого файла'
+        $brokenParsed = @(ConvertFrom-JsonOutput $resInspector.Output)
+        Assert-Equal 1 $brokenParsed.Count 'одна запись об ошибке в JSON'
+        Assert-True ($null -ne $brokenParsed[0].PSObject.Properties['Error']) 'в JSON должна быть ошибка'
+        Assert-Match ([string]$brokenParsed[0].Error) 'ffprobe не смог прочитать файл' 'ошибка чтения в JSON'
+
+        $missingFile = Join-Path $script:TempRoot 'missing file.mkv'
+        $resMissing = Invoke-ScriptCapture -ScriptPath $script:InspectorPath -Arguments @(
+            '-Path', $missingFile, '-Json', '-NoDoviTool'
+        )
+        Assert-True ($resMissing.ExitCode -ne 0) 'инспектор должен вернуть ошибку для отсутствующего пути'
+        $missingParsed = @(ConvertFrom-JsonOutput $resMissing.Output)
+        Assert-Equal 1 $missingParsed.Count 'одна запись об отсутствующем пути'
+        Assert-True ($null -ne $missingParsed[0].PSObject.Properties['Error']) 'в JSON должна быть ошибка пути'
+    }
+
+    Test-Case 'Пути с пробелами и кириллицей в конвертере и инспекторе' {
+        $mediaDir = Join-Path $script:TempRoot 'Медиа с пробелами'
+        New-Item -ItemType Directory -Path $mediaDir -Force | Out-Null
+        $cyrInput = Join-Path $mediaDir 'Фильм с пробелами.mkv'
+        Copy-Item -LiteralPath $multiMkv -Destination $cyrInput
+
+        $outDir = Join-Path $script:TempRoot 'Результат с пробелами'
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $cyrInput, '-OutDir', $outDir
+        )
+        Assert-OutputSuccess $res 'конвертация файла с кириллицей и пробелами'
+
+        $outFile = Join-Path $outDir 'Фильм с пробелами_dv.mp4'
+        Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 с кириллическим именем не создан'
+        $outProbe = Get-RealProbe -File $outFile
+        $outAudioCount = @($outProbe.streams | Where-Object { $_.codec_type -eq 'audio' }).Count
+        Assert-Equal 3 $outAudioCount 'аудиодорожки в результате'
+
+        $inspectorRes = Invoke-ScriptCapture -ScriptPath $script:InspectorPath -Arguments @(
+            '-Path', $cyrInput, '-Json', '-NoDoviTool'
+        )
+        Assert-OutputSuccess $inspectorRes 'инспектор файла с кириллицей и пробелами'
+        $parsed = @(ConvertFrom-JsonOutput $inspectorRes.Output)
+        Assert-Equal 1 $parsed.Count 'одна запись JSON для файла с кириллицей'
+        Assert-Equal 'hevc' ([string]$parsed[0].Video.Codec) 'видеокодек файла с кириллицей'
+        $cyrAudios = @($parsed[0].Audios)
+        Assert-Equal 3 $cyrAudios.Count 'аудиодорожки в JSON для файла с кириллицей'
+    }
+
+    Test-Case 'DV Profile 8: remux в MP4 с тегом dvh1 (мок ffprobe)' {
+        $outDir = Join-Path $script:TempRoot 'out_dv_p8'
+        $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
+        $envMap = @{
+            'GR_TEST_REAL_FFPROBE'          = $script:RealFfprobe
+            'GR_TEST_FFPROBE_INPUT_FILE'    = $inputFull
+            'GR_TEST_FFPROBE_INPUT_PROFILE' = '8'
+            'GR_TEST_FFPROBE_OUTPUT_PROFILE' = '8'
+        }
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir
+        ) -MockDirs @((Join-Path $script:MockRoot 'ffprobe')) -Environment $envMap
+        Assert-OutputSuccess $res 'конвертация Profile 8 с моком ffprobe'
+        Assert-Match $res.Output 'DOVI profile 8' 'пост-проверка должна видеть Profile 8'
+
+        $outFile = Join-Path $outDir 'multi_dv.mp4'
+        Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 для Profile 8 не создан'
+        $probe = Get-RealProbe -File $outFile
+        $video = @($probe.streams | Where-Object { $_.codec_type -eq 'video' })[0]
+        Assert-Equal 'hevc' $video.codec_name 'видеокодек результата Profile 8'
+        Assert-Equal 'dvh1' $video.codec_tag_string 'тег DV в MP4'
+        $p8AudioCount = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' }).Count
+        Assert-Equal 3 $p8AudioCount 'аудиодорожки результата Profile 8'
+    }
+
+    Test-Case 'DV Profile 7: dovi_tool, dovi_rpu bsf и очистка временных файлов' {
+        $outDir = Join-Path $script:TempRoot 'out_dv_p7'
+        $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
+        $doviLog = Join-Path $script:TempRoot 'dovi_tool.log'
+        $ffmpegLog = Join-Path $script:TempRoot 'ffmpeg.log'
+        $envMap = @{
+            'GR_TEST_REAL_FFPROBE'          = $script:RealFfprobe
+            'GR_TEST_FFPROBE_INPUT_FILE'    = $inputFull
+            'GR_TEST_FFPROBE_INPUT_PROFILE' = '7'
+            'GR_TEST_FFPROBE_OUTPUT_PROFILE' = '8'
+            'GR_TEST_REAL_FFMPEG'           = $script:RealFfmpeg
+            'GR_TEST_DOVI_LOG'              = $doviLog
+            'GR_TEST_FFMPEG_LOG'            = $ffmpegLog
+        }
+        $mockDirs = @(
+            (Join-Path $script:MockRoot 'ffprobe'),
+            (Join-Path $script:MockRoot 'dovi_tool'),
+            (Join-Path $script:MockRoot 'ffmpeg')
+        )
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir
+        ) -MockDirs $mockDirs -Environment $envMap
+        Assert-OutputSuccess $res 'конвертация Profile 7 с моками'
+        Assert-Match $res.Output 'DOVI profile 8' 'пост-проверка должна видеть Profile 8'
+
+        $outFile = Join-Path $outDir 'multi_dv.mp4'
+        Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 для Profile 7 не создан'
+        $probe = Get-RealProbe -File $outFile
+        $video = @($probe.streams | Where-Object { $_.codec_type -eq 'video' })[0]
+        Assert-Equal 'hevc' $video.codec_name 'видеокодек результата Profile 7'
+        Assert-Equal 'dvh1' $video.codec_tag_string 'тег DV в MP4 после Profile 7'
+        $p7AudioCount = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' }).Count
+        Assert-Equal 3 $p7AudioCount 'аудиодорожки результата Profile 7'
+
+        Assert-True (Test-Path -LiteralPath $doviLog) 'dovi_tool не вызывался'
+        $doviText = Get-Content -LiteralPath $doviLog -Raw
+        Assert-Match $doviText '\-m 2 convert --discard' 'аргументы dovi_tool для P7 → P8.1'
+        Assert-Match $doviText 'source\.hevc' 'входной HEVC для dovi_tool'
+        Assert-Match $doviText 'p81\.hevc' 'выходной HEVC для dovi_tool'
+
+        Assert-True (Test-Path -LiteralPath $ffmpegLog) 'ffmpeg не вызывался'
+        $ffmpegText = Get-Content -LiteralPath $ffmpegLog -Raw
+        Assert-Match $ffmpegText 'dovi_rpu=compression=none' 'BSF dovi_rpu при сборке MP4'
+        Assert-Match $ffmpegText '\-strict unofficial' 'флаг -strict unofficial'
+        Assert-Match $ffmpegText '\-tag:v dvh1' 'тег dvh1 при сборке MP4'
+
+        $leftoverTemp = @(Get-ChildItem -LiteralPath $outDir -Force -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like '.dovi_tmp_*' })
+        Assert-Equal 0 $leftoverTemp.Count 'временные каталоги .dovi_tmp_* должны удаляться'
+        $leftoverHevc = @(Get-ChildItem -LiteralPath $outDir -Force -Recurse -Filter '*.hevc' -ErrorAction SilentlyContinue)
+        Assert-Equal 0 $leftoverHevc.Count 'временные HEVC-файлы должны удаляться'
+    }
+
+    Write-Host ("Итого: PASS {0}, FAIL {1}" -f $script:Passed, $script:Failed)
+    if ($script:Failed -gt 0) { $exitCode = 1 }
+} finally {
+    if ($script:TempRoot -and (Test-Path -LiteralPath $script:TempRoot)) {
+        Remove-Item -LiteralPath $script:TempRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+exit $exitCode
