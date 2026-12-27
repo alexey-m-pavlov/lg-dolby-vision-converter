@@ -209,12 +209,26 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisi
 
 Заголовок Issue и Pull Request должен быть на английском языке, а тело (описание) — на русском языке.
 
-Тесты вспомогательных функций конвертера (проверка места, очистка `.dovi_tmp_*`, разбор частоты кадров и VFR, preflight и разбор версий) и инспектора (JSON-вывод `dovi_tool`, таймаут, теги и вердикты для MKV/MP4):
+Все тесты запускаются одной командой (Windows PowerShell 5.1+, FFmpeg 9.x в `PATH`):
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-ConvertHelpers.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-InspectorHelpers.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-AllTests.ps1
 ```
+
+Отдельные наборы тестов:
+
+```powershell
+# Вспомогательные функции конвертера (проверка места, очистка .dovi_tmp_*, VFR, preflight, версии)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-ConvertHelpers.ps1
+
+# Вспомогательные функции инспектора (JSON dovi_tool, таймаут, теги и вердикты MKV/MP4)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-InspectorHelpers.ps1
+
+# Интеграционные тесты на синтетических медиафайлах
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMedia.ps1
+```
+
+`Test-SyntheticMedia.ps1` сам создаёт через `ffmpeg lavfi` временные MKV с несколькими аудиодорожками и текстовыми субтитрами и проверяет: конвертацию совместимого и несовместимого аудио, перенос субтитров, файл без Dolby Vision, `-DryRun`, `-AudioTracks`, JSON-вывод инспектора, пути с пробелами и кириллицей, неверные ID и ошибки чтения. DV-сценарии Profile 7/8 проверяются через моки `ffprobe`, `dovi_tool` и `ffmpeg` из `tests/mocks/`. Временные файлы удаляются автоматически; сгенерированные медиафайлы в репозиторий не коммитятся.
 
 ## Структура репозитория
 
@@ -230,6 +244,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-InspectorHe
 │   ├── Get-DolbyVisionInfo.ps1
 │   └── Get-DV.bat
 └── tests/
+    ├── Run-AllTests.ps1
     ├── Test-ConvertHelpers.ps1
-    └── Test-InspectorHelpers.ps1
+    ├── Test-InspectorHelpers.ps1
+    ├── Test-SyntheticMedia.ps1
+    └── mocks/
+        ├── dovi_tool/
+        ├── ffmpeg/
+        └── ffprobe/
 ```

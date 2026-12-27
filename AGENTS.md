@@ -14,7 +14,11 @@
 - `scripts/Convert-DV.bat` — drag-and-drop обёртка для запуска PowerShell-скрипта.
 - `scripts/Get-DolbyVisionInfo.ps1` — read-only инспектор DV/аудио/субтитров (текст и JSON).
 - `scripts/Get-DV.bat` — drag-and-drop обёртка для инспектора.
+- `tests/Run-AllTests.ps1` — запуск всех тестов одной командой.
 - `tests/Test-ConvertHelpers.ps1` — тесты вспомогательных функций конвертера (место на диске, очистка `.dovi_tmp_*`, VFR, preflight и разбор версий).
+- `tests/Test-InspectorHelpers.ps1` — тесты вспомогательных функций инспектора.
+- `tests/Test-SyntheticMedia.ps1` — интеграционные тесты на синтетических медиафайлах (`ffmpeg lavfi`), создаёт и удаляет временные файлы самостоятельно.
+- `tests/mocks/` — моки `ffprobe`, `dovi_tool` и `ffmpeg` для DV-сценариев.
 - `AGENTS.md` — правила работы в репозитории.
 
 ## 3. Runtime и зависимости
@@ -46,8 +50,14 @@ powershell.exe -NoProfile -Command "$null = [System.Management.Automation.Langua
 # Проверка выходного файла
 ffprobe -v error -show_streams -of json "output_dv.mp4"
 
+# Все тесты одной командой
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-AllTests.ps1
+
 # Тесты вспомогательных функций
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-ConvertHelpers.ps1
+
+# Интеграционные тесты на синтетических медиафайлах
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMedia.ps1
 ```
 
 Для изменений логики конвертации обязательно проверять:
