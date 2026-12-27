@@ -160,6 +160,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisi
 
 Работы по GitHub Issue ведутся в отдельной ветке вида `feature/IssueN`, где `N` — номер Issue.
 
+Заголовок Issue и Pull Request должен быть на английском языке, а тело (описание) — на русском языке.
+
 Тесты вспомогательных функций (проверка места, очистка `.dovi_tmp_*`, разбор частоты кадров и VFR):
 
 ```powershell
