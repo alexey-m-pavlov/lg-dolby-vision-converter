@@ -1,5 +1,5 @@
 ﻿# Проверка кодировок и переводов строк файлов репозитория.
-# .ps1 должны быть UTF-8 with BOM с CRLF; .bat и .cmd — ASCII с CRLF.
+# .ps1 и .psm1 должны быть UTF-8 with BOM с CRLF; .bat и .cmd — ASCII с CRLF.
 # Запуск: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FileEncodings.ps1
 
 $ErrorActionPreference = 'Stop'
@@ -90,11 +90,11 @@ function Assert-AsciiCrlf {
     }
 }
 
-$ps1Files = @(Get-RepositoryFiles -Extensions @('.ps1'))
+$ps1Files = @(Get-RepositoryFiles -Extensions @('.ps1', '.psm1'))
 $batchFiles = @(Get-RepositoryFiles -Extensions @('.bat', '.cmd'))
 
-Test-Case 'В репозитории найдены .ps1 и .bat/.cmd файлы' {
-    if ($ps1Files.Count -eq 0) { throw 'не найдено ни одного .ps1 файла' }
+Test-Case 'В репозитории найдены .ps1/.psm1 и .bat/.cmd файлы' {
+    if ($ps1Files.Count -eq 0) { throw 'не найдено ни одного .ps1/.psm1 файла' }
     if ($batchFiles.Count -eq 0) { throw 'не найдено ни одного .bat/.cmd файла' }
 }
 
