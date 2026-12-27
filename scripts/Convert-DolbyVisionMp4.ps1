@@ -5,7 +5,9 @@
 .DESCRIPTION
     Выполняет lossless-remux видео без перекодирования. Для Dolby Vision Profile 7
     преобразует метаданные в Profile 8.1 через dovi_tool с отбрасыванием enhancement layer.
-    Для Profile 5 и 8.x выполняет прямой remux. По умолчанию в MP4 переносятся
+    Для Profile 5 и 8.x выполняет прямой remux. Профили DV вне 5/7/8 и DV с
+    неопределённым профилем не обрабатываются: выводятся ошибка с профилем и
+    рекомендацией, выходной файл не создаётся. По умолчанию в MP4 переносятся
     все аудиодорожки: AC3/EAC3/AAC/MP3 копируются, несовместимые (TrueHD, DTS и др.)
     перекодируются в E-AC3 до 5.1. Можно выбрать конкретные дорожки через AudioTracks.
     Все совместимые текстовые субтитры также переносятся по умолчанию; выбор
@@ -28,7 +30,8 @@
 .PARAMETER Mode
     Режим обработки:
     Auto     - Profile 7 конвертируется в 8.1, Profile 5/8.x и HDR10 просто remux-ятся;
-    Remux    - всегда только remux без dovi_tool;
+               профили DV вне 5/7/8 и неопределённый профиль дают ошибку;
+    Remux    - всегда только remux без dovi_tool (неподдерживаемые профили DV — ошибка);
     P7ToP81  - принудительная конвертация Profile 7 в Profile 8.1.
 
 .PARAMETER Audio
@@ -591,6 +594,30 @@ function Test-VfrVideo {
     return (([Math]::Abs($avg - $r) / $r) -gt 0.005)
 }
 
+# Проверка, что профиль Dolby Vision поддерживается LG или преобразуется в 8.1
+function Assert-LgDvProfileSupported {
+    param($DvInfo)
+
+    if ($null -eq $DvInfo -or -not $DvInfo.HasDv) { return }
+
+    $support = Get-DvProfileSupport -Profile $DvInfo.Profile
+    if ($support.Status -eq 'supported' -or $support.Status -eq 'convert') { return }
+
+    $supportedText = Get-LgSupportedDvProfilesText
+
+    # Неопределённый профиль DV требует ручной диагностики перед обработкой
+    if ($support.Status -eq 'unknown') {
+        throw ("Dolby Vision обнаружен, но профиль не определён; поддерживаемые LG профили: {0}. Рекомендация: проверьте файл через Get-DolbyVisionInfo.ps1 или dovi_tool и повторите обработку." -f $supportedText)
+    }
+
+    $label = if ($DvInfo.PSObject.Properties['ProfileLabel'] -and $DvInfo.ProfileLabel) {
+        [string]$DvInfo.ProfileLabel
+    } else {
+        [string]$DvInfo.Profile
+    }
+    throw ("Dolby Vision Profile {0} не поддерживается LG; поддерживаемые LG профили: {1}. Рекомендация: используйте исходник с Profile 5 или 8.x либо выполните преобразование профиля отдельными инструментами и повторите обработку." -f $label, $supportedText)
+}
+
 # Пост-проверка выходного MP4 по данным ffprobe
 function Test-OutputResult {
     param(
@@ -658,6 +685,11 @@ function Test-OutputResult {
             if ($ExpectP7Converted -and $profile -ne 8) {
                 $profileText = if ($null -eq $profile) { 'не определён' } else { [string]$profile }
                 $problems += ("профиль Dolby Vision {0}, ожидался 8" -f $profileText)
+            } elseif (-not $ExpectP7Converted -and $null -ne $profile) {
+                $outSupport = Get-DvProfileSupport -Profile $profile
+                if ($outSupport.Status -ne 'supported') {
+                    $problems += ("профиль Dolby Vision {0} не поддерживается LG, ожидался 5 или 8.x" -f $profile)
+                }
             }
         }
     }
@@ -707,8 +739,12 @@ function Convert-OneFile {
 
     if (-not $video) { throw 'В файле нет видеопотока.' }
 
-    # Определяем профиль Dolby Vision: из контейнера или через RPU
-    $dvProfile = Get-DvProfile -Probe $probe -Video $video -File $File.FullName -DoviToolPath $script:DoviTool
+    # Определяем профиль Dolby Vision и сразу отсекаем неподдерживаемые LG профили
+    $formatName = if ($probe.format) { [string]$probe.format.format_name } else { '' }
+    $dvInfo = Get-DvInfo -Probe $probe -Video $video -File $File.FullName `
+        -FormatName $formatName -DoviToolPath $script:DoviTool
+    Assert-LgDvProfileSupported -DvInfo $dvInfo
+    $dvProfile = $dvInfo.Profile
 
     $audioStreams = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' })
 
@@ -841,7 +877,13 @@ function Convert-OneFile {
     }
 
     # Сводка по выбранным дорожкам
-    $profText = if ($null -eq $dvProfile) { 'нет/не определён' } else { "Profile $dvProfile" }
+    $profText = if ($null -eq $dvProfile) {
+        'нет/не определён'
+    } elseif ($dvInfo.ProfileLabel) {
+        "Profile $($dvInfo.ProfileLabel)"
+    } else {
+        "Profile $dvProfile"
+    }
     $audioText = if ($audioStreams.Count -gt 0) {
         ($audioStreams | ForEach-Object {
             "ID $($_.index): $($_.codec_name), $($_.channels) ch"

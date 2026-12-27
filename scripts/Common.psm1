@@ -154,6 +154,27 @@ function Get-DvProfileLabel {
     return [string]$Profile
 }
 
+# Поддерживаемые LG профили Dolby Vision: 5 и 8.x, Profile 7 после преобразования в 8.1
+function Get-LgSupportedDvProfilesText {
+    return 'Profile 5 и 8.x; Profile 7 — после преобразования в 8.1 через dovi_tool'
+}
+
+# Классификация профиля Dolby Vision относительно поддержки LG
+function Get-DvProfileSupport {
+    param($Profile)
+
+    if ($null -eq $Profile) {
+        return [pscustomobject]@{ Status = 'unknown'; Supported = $false; RequiresConversion = $false }
+    }
+
+    switch ([int]$Profile) {
+        5 { return [pscustomobject]@{ Status = 'supported'; Supported = $true; RequiresConversion = $false } }
+        8 { return [pscustomobject]@{ Status = 'supported'; Supported = $true; RequiresConversion = $false } }
+        7 { return [pscustomobject]@{ Status = 'convert'; Supported = $true; RequiresConversion = $true } }
+        default { return [pscustomobject]@{ Status = 'unsupported'; Supported = $false; RequiresConversion = $false } }
+    }
+}
+
 # Разбор JSON-вывода dovi_tool info -f 0
 function ConvertFrom-DoviInfoJson {
     param([string]$Text)
@@ -277,30 +298,6 @@ function Get-DoviRpuProfile {
             Remove-Item -LiteralPath $rpu -Force -ErrorAction SilentlyContinue
         }
     }
-}
-
-# Определение профиля Dolby Vision для конвертера: из контейнера или через RPU
-function Get-DvProfile {
-    param(
-        $Probe,
-        $Video,
-        [string]$File,
-        [string]$DoviToolPath = ''
-    )
-
-    # 1. Основной путь: DOVI configuration record из контейнера
-    $side = Get-DvSideData -Video $Video
-    if ($null -ne $side -and $null -ne $side.dv_profile) {
-        return [int]$side.dv_profile
-    }
-
-    # 2. Fallback: вытащить первый RPU через dovi_tool
-    if ($Video.codec_name -eq 'hevc' -and $DoviToolPath) {
-        $rpuResult = Get-DoviRpuProfile -File $File -DoviToolPath $DoviToolPath
-        if ($rpuResult.Status -eq 'found') { return [int]$rpuResult.Profile }
-    }
-
-    return $null
 }
 
 # Определение Dolby Vision: из side_data/тега или через RPU (dovi_tool с таймаутом)
