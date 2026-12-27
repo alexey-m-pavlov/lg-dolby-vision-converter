@@ -54,6 +54,7 @@ $ErrorActionPreference = 'Stop'
 
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 
+# Поиск и запуск внешних утилит
 function Resolve-Tool {
     param([string]$Name, [switch]$Optional)
 
@@ -107,6 +108,7 @@ function Invoke-Capture {
     return [pscustomobject]@{ ExitCode = $code; Output = $text }
 }
 
+# Преобразование и форматирование значений ffprobe
 function ConvertTo-Decimal {
     param($Value)
 
@@ -474,6 +476,7 @@ function Get-DvCompatText {
     }
 }
 
+# Определение Dolby Vision: из side_data или через RPU (dovi_tool)
 function Get-DvInfo {
     param($Probe, $Video, [string]$File)
 
@@ -540,6 +543,7 @@ function Get-DvInfo {
     }
 }
 
+# Вердикт совместимости с LG
 function Get-LgVideoVerdict {
     param($DvInfo)
 
@@ -577,6 +581,7 @@ function Get-CodecTag {
     return $tag
 }
 
+# Чтение метаданных через ffprobe
 function Get-MediaProbe {
     param([string]$File)
 
@@ -598,6 +603,7 @@ function Get-FileInspection {
     $item = Get-Item -LiteralPath $FilePath
     $probe = Get-MediaProbe -File $FilePath
 
+    # Видео и Dolby Vision
     $videoStreams = @($probe.streams | Where-Object {
         $_.codec_type -eq 'video' -and -not ($_.disposition -and $_.disposition.attached_pic -eq 1)
     })
@@ -622,6 +628,7 @@ function Get-FileInspection {
         Hdr10        = Get-HdrMetadataText $video
     }
 
+    # Аудиодорожки
     $audioInfos = @()
     $audioOrdinal = 0
     foreach ($stream in @($probe.streams | Where-Object { $_.codec_type -eq 'audio' })) {
@@ -650,6 +657,7 @@ function Get-FileInspection {
         $audioOrdinal++
     }
 
+    # Субтитры
     $subInfos = @()
     $subOrdinal = 0
     foreach ($stream in @($probe.streams | Where-Object { $_.codec_type -eq 'subtitle' })) {
@@ -675,6 +683,7 @@ function Get-FileInspection {
         $subOrdinal++
     }
 
+    # Вложения, главы и общие метаданные контейнера
     $attachmentStreams = @($probe.streams | Where-Object { $_.codec_type -eq 'attachment' })
     $attachmentNames = @()
     foreach ($att in $attachmentStreams) {
@@ -694,6 +703,7 @@ function Get-FileInspection {
     $bitrateBps = ConvertTo-Decimal $fmt.bit_rate
     $title = Get-TagValue $fmt @('title')
 
+    # Предупреждения о совместимости
     $warnings = @()
     if ($dvInfo.HasDv) {
         if ($null -eq $dvInfo.Profile) {
@@ -762,6 +772,7 @@ function Format-FlagValue {
     return 'нет'
 }
 
+# Текстовый отчёт по файлу
 function Show-FileInspection {
     param($Info)
 
@@ -771,6 +782,7 @@ function Show-FileInspection {
     if ($Info.Title) { Write-Host ("Название: {0}" -f $Info.Title) }
     Write-Host ''
 
+    # Видео и Dolby Vision
     $v = $Info.Video
     Write-Host 'ВИДЕО'
     $videoLine = "  ID {0} | {1} | тег: {2} | {3}x{4} | {5} fps | {6} бит | {7}" -f `
@@ -798,6 +810,7 @@ function Show-FileInspection {
     Write-Host ("  LG / MP4: {0}" -f $Info.LgVerdict)
     Write-Host ''
 
+    # Аудио
     Write-Host ("АУДИО ({0})" -f $Info.Audios.Count)
     if ($Info.Audios.Count -eq 0) {
         Write-Host '  нет'
@@ -814,6 +827,7 @@ function Show-FileInspection {
     }
     if ($Info.Audios.Count -eq 0) { Write-Host '' }
 
+    # Субтитры
     Write-Host ("СУБТИТРЫ ({0})" -f $Info.Subtitles.Count)
     if ($Info.Subtitles.Count -eq 0) {
         Write-Host '  нет'
@@ -830,6 +844,7 @@ function Show-FileInspection {
     }
     if ($Info.Subtitles.Count -eq 0) { Write-Host '' }
 
+    # Прочее и итог
     Write-Host 'ПРОЧЕЕ'
     $attachText = if ($Info.Attachments.Count -gt 0) {
         ('{0} ({1})' -f $Info.Attachments.Count, ($Info.Attachments -join ', '))
@@ -847,6 +862,7 @@ function Show-FileInspection {
     }
 }
 
+# Сводка по нескольким файлам
 function Show-Summary {
     param($Results)
 
@@ -892,6 +908,7 @@ function Show-Summary {
 
 # --- main ---
 
+# Собираем входные файлы из путей и папок без дублей
 $files = @()
 $seenFiles = @{}
 $pathErrors = @()
@@ -950,6 +967,7 @@ foreach ($err in $pathErrors) {
     $results += $err
 }
 
+# Обрабатываем файлы по одному, ошибки не прерывают обход
 for ($i = 0; $i -lt $files.Count; $i++) {
     $file = $files[$i]
     if (-not $Json) {
@@ -977,6 +995,7 @@ for ($i = 0; $i -lt $files.Count; $i++) {
     }
 }
 
+# Вывод: JSON в UTF-8 или текстовый отчёт
 if ($Json) {
     try {
         [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
