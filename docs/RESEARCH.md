@@ -175,6 +175,14 @@ ffprobe -v error -show_streams -of json "movie_dv.mp4"
 - `dv_profile` = 5 или 8 (для P7 после конвертации — 8, compatibility id 1);
 - аудио — `ac3`/`eac3`/`aac`.
 
+### Инспектор и fallback `dovi_tool`
+
+- `dovi_tool` 2.3.5 не принимает MP4/MOV напрямую (`extract-rpu` возвращает `Invalid input file type`), поэтому fallback по RPU для MP4/MOV не используется: инспектор проверяет тег видеопотока и `DOVI configuration record` из `ffprobe`.
+- На большом не-DV HEVC MKV (~35 ГиБ) `dovi_tool extract-rpu -l 1` в версии 2.3.5 завершается быстро с `No RPU was found in input file`, но для защиты от долгого сканирования каждый вызов инспектора ограничен таймаутом (по умолчанию 10 секунд, параметр `-DoviTimeoutSeconds`); флаг `-NoDoviTool` полностью отключает fallback.
+- Профиль из RPU читается из JSON-вывода `dovi_tool info -f 0` (поле `dovi_profile`), без разбора текстовой сводки.
+- Для LG недостаточно одного профиля DV в MP4: нужен тег `dvh1`/`dvhe` и корректный `DOVI configuration record`. Файлы с `hev1`/`hvc1` и профилем 5/8 (часто встречаются в WEB-DL MP4) требуют remux с `-tag:v dvh1 -strict unofficial`.
+- MKV с любым поддерживаемым профилем DV требует remux в MP4; для Profile 7 дополнительно нужна конвертация в 8.1 через `dovi_tool`.
+
 ## 8. Ограничения и риски
 
 - Временный HEVC для 4K-фильма занимает десятки гигабайт; одновременно создаются `source.hevc` и `p81.hevc` (около двух размеров исходника). Скрипт создаёт их рядом с результатом (или в `-TempDir`), проверяет свободное место до извлечения HEVC, удаляет `source.hevc` сразу после `dovi_tool`, а весь каталог `.dovi_tmp_*` — в `finally`. Осиротевшие каталоги `.dovi_tmp_*` чистятся при старте (старше 24 часов) или флагом `-CleanTemp`.
