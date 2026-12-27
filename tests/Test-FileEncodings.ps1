@@ -1,5 +1,5 @@
 ﻿# Проверка кодировок и переводов строк файлов репозитория.
-# .ps1 должны быть UTF-8 with BOM; .bat и .cmd — ASCII с CRLF.
+# .ps1 должны быть UTF-8 with BOM с CRLF; .bat и .cmd — ASCII с CRLF.
 # Запуск: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FileEncodings.ps1
 
 $ErrorActionPreference = 'Stop'
@@ -59,6 +59,15 @@ function Assert-Utf8Bom {
     } catch {
         throw ("{0}: некорректная последовательность UTF-8 ({1})" -f $relative, $_.Exception.Message)
     }
+
+    for ($i = 0; $i -lt $bytes.Length; $i++) {
+        if ($bytes[$i] -eq 0x0A -and ($i -eq 0 -or $bytes[$i - 1] -ne 0x0D)) {
+            throw ("{0}: найден LF без CR в позиции {1}" -f $relative, $i)
+        }
+        if ($bytes[$i] -eq 0x0D -and ($i + 1 -ge $bytes.Length -or $bytes[$i + 1] -ne 0x0A)) {
+            throw ("{0}: найден CR без LF в позиции {1}" -f $relative, $i)
+        }
+    }
 }
 
 function Assert-AsciiCrlf {
@@ -91,7 +100,7 @@ Test-Case 'В репозитории найдены .ps1 и .bat/.cmd файлы
 
 foreach ($file in $ps1Files) {
     $relative = Get-RelativePath -FullName $file.FullName
-    Test-Case ("UTF-8 with BOM: {0}" -f $relative) {
+    Test-Case ("UTF-8 with BOM/CRLF: {0}" -f $relative) {
         Assert-Utf8Bom -File $file
     }
 }
