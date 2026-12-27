@@ -1,5 +1,7 @@
 # LG Dolby Vision MKV → MP4 Converter
 
+[![CI](https://github.com/alexey-m-pavlov/lg-dolby-vision-converter/actions/workflows/ci.yml/badge.svg)](https://github.com/alexey-m-pavlov/lg-dolby-vision-converter/actions/workflows/ci.yml)
+
 Набор скриптов для подготовки Dolby Vision MKV к воспроизведению на телевизорах LG. Встроенный плеер LG webOS воспроизводит Dolby Vision из MP4/MOV, но обычно не поддерживает DV в MKV и не декодирует dual-layer Profile 7 с UHD Blu-ray.
 
 Скрипты выполняют **lossless-remux видео** (без перекодирования) и при необходимости:
@@ -230,10 +232,23 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMe
 
 `Test-SyntheticMedia.ps1` сам создаёт через `ffmpeg lavfi` временные MKV с несколькими аудиодорожками и текстовыми субтитрами и проверяет: конвертацию совместимого и несовместимого аудио, перенос субтитров, файл без Dolby Vision, `-DryRun`, `-AudioTracks`, JSON-вывод инспектора, пути с пробелами и кириллицей, неверные ID и ошибки чтения. DV-сценарии Profile 7/8 проверяются через моки `ffprobe`, `dovi_tool` и `ffmpeg` из `tests/mocks/`. Временные файлы удаляются автоматически; сгенерированные медиафайлы в репозиторий не коммитятся.
 
+`Test-FileEncodings.ps1` проверяет, что все `.ps1` сохранены в UTF-8 with BOM, а `.bat` и `.cmd` — в ASCII с переводами строк CRLF:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FileEncodings.ps1
+```
+
+### CI
+
+Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) запускается на `windows-latest` при каждом `push` и `pull_request` и использует Windows PowerShell 5.1. Он проверяет синтаксис всех `.ps1` через PowerShell Parser, кодировки и переводы строк файлов, наличие FFmpeg 9.x (при необходимости устанавливает его через Chocolatey) и запускает `tests/Run-AllTests.ps1`. Ошибки синтаксиса, кодировки или тестов блокируют Pull Request; статус последнего запуска отображается бейджем в начале README.
+
 ## Структура репозитория
 
 ```text
 .
+├── .github/
+│   └── workflows/
+│       └── ci.yml
 ├── AGENTS.md
 ├── README.md
 ├── docs/
@@ -246,6 +261,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMe
 └── tests/
     ├── Run-AllTests.ps1
     ├── Test-ConvertHelpers.ps1
+    ├── Test-FileEncodings.ps1
     ├── Test-InspectorHelpers.ps1
     ├── Test-SyntheticMedia.ps1
     └── mocks/
