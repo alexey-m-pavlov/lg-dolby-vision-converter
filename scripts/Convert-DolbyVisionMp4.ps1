@@ -10,7 +10,9 @@
     перекодируются в E-AC3 до 5.1. Можно выбрать конкретные дорожки через AudioTracks.
     Все совместимые текстовые субтитры также переносятся по умолчанию; выбор
     доступен через SubtitleTracks и SubtitleLanguages, несовместимые (PGS/HDMV и др.)
-    пропускаются с предупреждением. Поддерживает пакетную обработку папок и рекурсивный обход.
+    пропускаются с предупреждением. После сборки MP4 результат проверяется через ffprobe
+    (видеокодек, тег, DOVI configuration record, профиль, число аудио/субтитров).
+    Поддерживает пакетную обработку папок и рекурсивный обход.
 
 .PARAMETER Path
     Входной MKV-файл или папка с MKV-файлами. Обязательный параметр.
@@ -56,6 +58,9 @@
 
 .PARAMETER DryRun
     Вывести планируемые команды ffmpeg и dovi_tool без запуска конвертации.
+
+.PARAMETER SkipVerify
+    Отключить пост-проверку выходного MP4 через ffprobe.
 
 .PARAMETER TempDir
     Папка для временных HEVC-файлов при конвертации Profile 7.
@@ -118,6 +123,7 @@ param(
     [switch]$Recurse,
     [switch]$Force,
     [switch]$DryRun,
+    [switch]$SkipVerify,
 
     [string]$TempDir
 )
@@ -296,6 +302,104 @@ function Get-SubtitleCodecLabel {
         'dvd_subtitle' { return 'DVD VobSub' }
         'dvb_subtitle' { return 'DVB' }
         default { return $Codec }
+    }
+}
+
+function Test-OutputResult {
+    param(
+        [string]$File,
+        $SourceVideo,
+        [bool]$ExpectDv,
+        [bool]$ExpectP7Converted,
+        [string]$ExpectedVideoTag,
+        [int]$ExpectedAudioCount,
+        [int]$ExpectedSubtitleCount
+    )
+
+    # Пост-проверка выходного MP4 по данным ffprobe
+    $probe = Get-MediaProbe -File $File
+    $problems = @()
+
+    $outVideo = @($probe.streams | Where-Object {
+        $_.codec_type -eq 'video' -and -not ($_.disposition -and $_.disposition.attached_pic -eq 1)
+    }) | Select-Object -First 1
+
+    if (-not $outVideo) {
+        $problems += 'в выходном файле нет видеопотока'
+        return [pscustomobject]@{
+            Ok       = $false
+            Problems = $problems
+            Summary  = ''
+        }
+    }
+
+    $outCodec = [string]$outVideo.codec_name
+    $expectedCodec = [string]$SourceVideo.codec_name
+    if ($expectedCodec -eq 'hevc') {
+        if ($outCodec -ne 'hevc') {
+            $problems += ("видеокодек '{0}', ожидался 'hevc'" -f $outCodec)
+        }
+    } elseif ($outCodec -ne $expectedCodec) {
+        $problems += ("видеокодек '{0}', ожидался '{1}'" -f $outCodec, $expectedCodec)
+    }
+
+    $outTag = [string]$outVideo.codec_tag_string
+    $profile = $null
+    $doviSide = @($outVideo.side_data_list | Where-Object {
+        $_ -and ($_.side_data_type -match 'DOVI' -or ($_.PSObject.Properties.Name -contains 'dv_profile'))
+    }) | Select-Object -First 1
+
+    if ($doviSide -and $null -ne $doviSide.dv_profile) {
+        $profile = [int]$doviSide.dv_profile
+    }
+
+    if ($ExpectDv) {
+        if (@('dvh1', 'dvhe') -notcontains $outTag) {
+            $problems += ("тег видеопотока '{0}', ожидался 'dvh1' или 'dvhe'" -f $outTag)
+        } elseif ($ExpectedVideoTag -and $outTag -ne $ExpectedVideoTag) {
+            $problems += ("тег видеопотока '{0}', ожидался '{1}'" -f $outTag, $ExpectedVideoTag)
+        }
+
+        if (-not $doviSide) {
+            $problems += 'отсутствует DOVI configuration record'
+        } else {
+            if ($null -eq $profile) {
+                $problems += 'в DOVI configuration record отсутствует dv_profile'
+            }
+            if ($ExpectP7Converted -and $profile -ne 8) {
+                $profileText = if ($null -eq $profile) { 'не определён' } else { [string]$profile }
+                $problems += ("профиль Dolby Vision {0}, ожидался 8" -f $profileText)
+            }
+        }
+    }
+
+    $audioCount = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' }).Count
+    if ($audioCount -ne $ExpectedAudioCount) {
+        $problems += ("аудиодорожек {0}, ожидалось {1}" -f $audioCount, $ExpectedAudioCount)
+    }
+
+    $subtitleCount = @($probe.streams | Where-Object { $_.codec_type -eq 'subtitle' }).Count
+    if ($subtitleCount -ne $ExpectedSubtitleCount) {
+        $problems += ("субтитров {0}, ожидалось {1}" -f $subtitleCount, $ExpectedSubtitleCount)
+    }
+
+    $summaryParts = @(("видео {0}" -f $outCodec))
+    if ($outTag) { $summaryParts += ("тег {0}" -f $outTag) }
+    if ($ExpectDv) {
+        if ($doviSide) {
+            $profileText = if ($null -eq $profile) { '?' } else { [string]$profile }
+            $summaryParts += ("DOVI profile {0}" -f $profileText)
+        } else {
+            $summaryParts += 'DOVI record отсутствует'
+        }
+    }
+    $summaryParts += ("аудио {0}/{1}" -f $audioCount, $ExpectedAudioCount)
+    $summaryParts += ("субтитров {0}/{1}" -f $subtitleCount, $ExpectedSubtitleCount)
+
+    return [pscustomobject]@{
+        Ok       = ($problems.Count -eq 0)
+        Problems = $problems
+        Summary  = ($summaryParts -join '; ')
     }
 }
 
@@ -712,6 +816,35 @@ function Convert-OneFile {
 
             if (-not (Test-Path -LiteralPath $outFile)) {
                 throw 'ffmpeg завершился без ошибки, но выходной файл не создан.'
+            }
+
+            # Проверяем результат и удаляем файл при критических несоответствиях
+            if (-not $SkipVerify) {
+                $verify = $null
+                try {
+                    $verify = Test-OutputResult -File $outFile -SourceVideo $video `
+                        -ExpectDv $isDv `
+                        -ExpectP7Converted $willConvert `
+                        -ExpectedVideoTag $outTag `
+                        -ExpectedAudioCount $audioStreams.Count `
+                        -ExpectedSubtitleCount $subtitleStreams.Count
+                } catch {
+                    if (Test-Path -LiteralPath $outFile) {
+                        Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+                    }
+                    throw ("Проверка выходного файла не пройдена: {0}. Файл удалён: {1}" -f $_.Exception.Message, $outFile)
+                }
+
+                if (-not $verify.Ok) {
+                    if (Test-Path -LiteralPath $outFile) {
+                        Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+                    }
+                    throw ("Проверка выходного файла не пройдена: {0}. Файл удалён: {1}" -f ($verify.Problems -join '; '), $outFile)
+                }
+
+                Write-Host ("  Проверка: OK ({0})" -f $verify.Summary) -ForegroundColor Green
+            } else {
+                Write-Host '  Проверка результата пропущена (-SkipVerify).' -ForegroundColor Yellow
             }
         }
     } finally {
