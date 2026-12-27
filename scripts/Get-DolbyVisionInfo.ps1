@@ -5,9 +5,10 @@
 .DESCRIPTION
     Служебный read-only скрипт для анализа одного или нескольких файлов.
     Читает метаданные через ffprobe, при необходимости уточняет профиль Dolby Vision
-    через dovi_tool. Выводит профиль и флаги DV, параметры видео и HDR10,
-    аудиодорожки с ID/языком/описанием/форматом, субтитры и итоговую оценку
-    совместимости с LG webOS / MP4.
+    через dovi_tool с ограничением времени. Для MP4/MOV проверяет тег видеопотока
+    и корректность DOVI configuration record. Выводит профиль и флаги DV, параметры
+    видео и HDR10, аудиодорожки с ID/языком/описанием/форматом, субтитры и итоговую
+    оценку совместимости с LG webOS / MP4.
 
 .PARAMETER Path
     Файл, несколько файлов или папка с MKV/MP4/M4V/MOV. Обязательный параметр.
@@ -17,6 +18,14 @@
 
 .PARAMETER Json
     Вывести результат в формате JSON вместо текстового отчёта.
+
+.PARAMETER NoDoviTool
+    Не запускать dovi_tool для fallback-определения профиля по RPU. Ускоряет проверку
+    больших файлов, но профиль DV вне DOVI configuration record останется неизвестным.
+
+.PARAMETER DoviTimeoutSeconds
+    Таймаут одного вызова dovi_tool в секундах (по умолчанию 10). При превышении
+    процесс останавливается, а проверка RPU помечается как незавершённая.
 
 .EXAMPLE
     .\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies\movie.mkv"
@@ -33,10 +42,15 @@
 
     Выведет данные в машинно-читаемом формате JSON.
 
+.EXAMPLE
+    .\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies" -Recurse -NoDoviTool
+
+    Быстро проверит папку без запуска dovi_tool.
+
 .NOTES
     Требования: Windows PowerShell 5.1+, FFprobe из состава FFmpeg 9.x.
     dovi_tool.exe опционален и нужен только для fallback-определения профиля DV
-    при отсутствии DOVI configuration record. Скрипт сохраняется в UTF-8 with BOM.
+    в MKV при отсутствии DOVI configuration record. Скрипт сохраняется в UTF-8 with BOM.
     При запуске из cmd.exe указывайте -File перед путём к скрипту, чтобы кавычки
     в путях с пробелами не терялись: powershell.exe -File .\Get-DolbyVisionInfo.ps1 -Path "...".
 #>
@@ -47,7 +61,11 @@ param(
     [string[]]$Path,
 
     [switch]$Recurse,
-    [switch]$Json
+    [switch]$Json,
+    [switch]$NoDoviTool,
+
+    [ValidateRange(1, 600)]
+    [int]$DoviTimeoutSeconds = 10
 )
 
 $ErrorActionPreference = 'Stop'
@@ -71,41 +89,92 @@ function Resolve-Tool {
     throw "Не найден $Name. Установите FFmpeg (ffmpeg + ffprobe) в PATH или положите .exe рядом со скриптом."
 }
 
-$script:Ffprobe  = Resolve-Tool 'ffprobe'
-$script:DoviTool = Resolve-Tool 'dovi_tool' -Optional
+# При dot-source (например, для тестов) внешние инструменты не требуются.
+$isDotSourced = ($MyInvocation.InvocationName -eq '.')
+if (-not $isDotSourced) {
+    $script:Ffprobe  = Resolve-Tool 'ffprobe'
+    $script:DoviTool = Resolve-Tool 'dovi_tool' -Optional
+}
+$script:DefaultDoviTimeoutSeconds = $DoviTimeoutSeconds
 
-function Invoke-Capture {
-    param([string]$Exe, [string[]]$Arguments)
+# Сборка строки аргументов для процесса .NET без потери путей с пробелами
+function ConvertTo-ProcessArguments {
+    param([string[]]$Arguments)
 
-    # ffprobe/dovi_tool выводят UTF-8; в Windows PowerShell 5.1 stdout нативных
-    # команд иначе декодируется в OEM-кодировке (cp866/cp1252).
-    $oldEncoding = $null
-    $encodingChanged = $false
-    try {
-        $oldEncoding = [Console]::OutputEncoding
-        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-        $encodingChanged = $true
-    } catch {
-        $encodingChanged = $false
+    $parts = foreach ($arg in $Arguments) {
+        $value = [string]$arg
+        if ($value -eq '') { '""' }
+        elseif ($value -match '[\s"]') { '"' + ($value -replace '"', '\"') + '"' }
+        else { $value }
     }
+    return ($parts -join ' ')
+}
 
-    $old = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
+# Запуск внешнего инструмента с UTF-8 выводом и необязательным таймаутом
+function Invoke-Capture {
+    param(
+        [string]$Exe,
+        [string[]]$Arguments,
+        [int]$TimeoutSeconds = 0
+    )
+
+    # ffprobe/dovi_tool выводят UTF-8; читаем stdout сразу в UTF-8, не завися от консоли.
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = ConvertTo-ProcessArguments $Arguments
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    $psi.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
+
+    $proc = $null
+    $timedOut = $false
+    $text = ''
+    $code = -1
     try {
-        $output = & $Exe @Arguments 2>$null
-        $code = $LASTEXITCODE
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+
+        if ($TimeoutSeconds -gt 0) {
+            $finished = $proc.WaitForExit($TimeoutSeconds * 1000)
+        } else {
+            $proc.WaitForExit()
+            $finished = $true
+        }
+
+        if (-not $finished) {
+            $timedOut = $true
+            try { $proc.Kill() } catch { }
+            try { $proc.WaitForExit(5000) | Out-Null } catch { }
+        } else {
+            $proc.WaitForExit()
+        }
+
+        try { $text = $stdoutTask.Result } catch { $text = '' }
+        if ($stdoutTask -and -not $stdoutTask.IsCompleted) {
+            try { $stdoutTask.Wait(2000) | Out-Null } catch { }
+            try { $text = $stdoutTask.Result } catch { $text = '' }
+        }
+        try { $stderrTask.Wait(2000) | Out-Null } catch { }
+
+        if ($timedOut) {
+            $code = -2
+        } else {
+            $code = $proc.ExitCode
+        }
     } catch {
-        $output = @()
+        $text = ''
         $code = -1
     } finally {
-        $ErrorActionPreference = $old
-        if ($encodingChanged) {
-            try { [Console]::OutputEncoding = $oldEncoding } catch { }
+        if ($proc) {
+            try { $proc.Dispose() } catch { }
         }
     }
 
-    $text = (@($output) | ForEach-Object { [string]$_ }) -join "`n"
-    return [pscustomobject]@{ ExitCode = $code; Output = $text }
+    return [pscustomobject]@{ ExitCode = $code; Output = $text; TimedOut = $timedOut }
 }
 
 # Преобразование и форматирование значений ffprobe
@@ -476,9 +545,109 @@ function Get-DvCompatText {
     }
 }
 
-# Определение Dolby Vision: из side_data или через RPU (dovi_tool)
+# Разбор JSON-вывода dovi_tool info -f 0
+function ConvertFrom-DoviInfoJson {
+    param([string]$Text)
+
+    if (-not $Text) { return $null }
+    $start = $Text.IndexOf('{')
+    $end = $Text.LastIndexOf('}')
+    if ($start -lt 0 -or $end -le $start) { return $null }
+
+    try {
+        $obj = $Text.Substring($start, $end - $start + 1) | ConvertFrom-Json
+    } catch {
+        return $null
+    }
+    if ($null -eq $obj) { return $null }
+
+    $prop = $obj.PSObject.Properties['dovi_profile']
+    if (-not $prop -or $null -eq $prop.Value) { return $null }
+
+    $profile = 0
+    if ([int]::TryParse([string]$prop.Value, [ref]$profile) -and $profile -gt 0) {
+        return $profile
+    }
+    return $null
+}
+
+# Проверка корректности DOVI configuration record из ffprobe
+function Test-DvConfigValid {
+    param($Side)
+
+    if ($null -eq $Side) { return $false }
+
+    $profileProp = $Side.PSObject.Properties['dv_profile']
+    if (-not $profileProp -or $null -eq $profileProp.Value) { return $false }
+    $profile = 0
+    if (-not [int]::TryParse([string]$profileProp.Value, [ref]$profile) -or $profile -le 0) { return $false }
+
+    $verProp = $Side.PSObject.Properties['dv_version_major']
+    if ($verProp -and $null -ne $verProp.Value) {
+        $ver = 0
+        if ([int]::TryParse([string]$verProp.Value, [ref]$ver) -and $ver -lt 1) { return $false }
+    }
+    return $true
+}
+
+# Определение типа контейнера для вердиктов и fallback
+function Get-ContainerKind {
+    param([string]$FormatName, [string]$File)
+
+    $fmt = [string]$FormatName
+    $ext = ''
+    if ($File) { $ext = [IO.Path]::GetExtension($File).ToLowerInvariant() }
+
+    if ($fmt -like 'matroska*' -or $fmt -like 'webm*' -or $ext -eq '.mkv' -or $ext -eq '.webm') {
+        return 'MKV'
+    }
+    if ($fmt -like '*mp4*' -or $fmt -like '*m4v*' -or $fmt -like '*3gp*' -or $ext -eq '.mov' -or $ext -eq '.mp4' -or $ext -eq '.m4v') {
+        if ($ext -eq '.mov') { return 'MOV' }
+        return 'MP4'
+    }
+    if ($ext -eq '.mov') { return 'MOV' }
+    if ($fmt) { return $fmt }
+    return '—'
+}
+
+# Признак DV-тега HEVC в MP4/MOV
+function Test-DvCodecTag {
+    param([string]$Tag)
+
+    return (@('dvh1', 'dvhe') -contains ([string]$Tag).ToLowerInvariant())
+}
+
+# Лёгкий предварительный фильтр для fallback-запуска dovi_tool:
+# только HEVC в MKV; для MP4/MOV проверяются тег и DOVI configuration record.
+function Test-DvFallbackCandidate {
+    param($Video, [string]$ContainerKind)
+
+    if ($null -eq $Video -or [string]$Video.codec_name -ne 'hevc') { return $false }
+    return ($ContainerKind -eq 'MKV')
+}
+
+# Определение Dolby Vision: из side_data/тега или через RPU (dovi_tool с таймаутом)
 function Get-DvInfo {
-    param($Probe, $Video, [string]$File)
+    param(
+        $Probe,
+        $Video,
+        [string]$File,
+        [string]$FormatName = '',
+        [string]$ContainerKind = '',
+        [bool]$NoDoviTool = $false,
+        [int]$DoviTimeoutSeconds = 0
+    )
+
+    if (-not $ContainerKind) {
+        $ContainerKind = Get-ContainerKind -FormatName $FormatName -File $File
+    }
+    if ($DoviTimeoutSeconds -le 0) {
+        $DoviTimeoutSeconds = [int]$script:DefaultDoviTimeoutSeconds
+    }
+    if ($DoviTimeoutSeconds -le 0) { $DoviTimeoutSeconds = 10 }
+
+    $tag = [string]$Video.codec_tag_string
+    if (-not $tag -or $tag -match '^\[0\]') { $tag = '' }
 
     $side = @($Video.side_data_list | Where-Object {
         $_ -and ($_.side_data_type -match 'DOVI' -or $_.PSObject.Properties.Name -contains 'dv_profile')
@@ -487,41 +656,95 @@ function Get-DvInfo {
     if ($side) {
         $dvProfile = if ($null -ne $side.dv_profile) { [int]$side.dv_profile } else { $null }
         $compat = Get-ObjectFlagValue $side 'dv_bl_signal_compatibility_id'
+        $configValid = Test-DvConfigValid $side
         return [pscustomobject]@{
-            HasDv        = $true
-            Profile      = $dvProfile
-            ProfileLabel = Get-DvProfileLabel $dvProfile $compat
-            Level        = if ($null -ne $side.dv_level) { [int]$side.dv_level } else { $null }
-            BlPresent    = Get-ObjectFlagValue $side 'bl_present_flag'
-            ElPresent    = Get-ObjectFlagValue $side 'el_present_flag'
-            RpuPresent   = Get-ObjectFlagValue $side 'rpu_present_flag'
-            BlCompat     = $compat
-            Source       = 'side_data (DOVI configuration record)'
+            HasDv           = $true
+            Profile         = $dvProfile
+            ProfileLabel    = Get-DvProfileLabel $dvProfile $compat
+            Level           = if ($null -ne $side.dv_level) { [int]$side.dv_level } else { $null }
+            BlPresent       = Get-ObjectFlagValue $side 'bl_present_flag'
+            ElPresent       = Get-ObjectFlagValue $side 'el_present_flag'
+            RpuPresent      = Get-ObjectFlagValue $side 'rpu_present_flag'
+            BlCompat        = $compat
+            HasConfigRecord = $true
+            ConfigValid     = $configValid
+            CodecTag        = $tag
+            ContainerKind   = $ContainerKind
+            Source          = 'side_data (DOVI configuration record)'
+            FallbackStatus  = ''
+            CheckIncomplete = $false
         }
     }
 
-    if ($Video.codec_name -eq 'hevc' -and $script:DoviTool) {
+    # DV-тег без записи конфигурации — лёгкий признак проблемы, без запуска dovi_tool
+    if (Test-DvCodecTag $tag) {
+        return [pscustomobject]@{
+            HasDv           = $true
+            Profile         = $null
+            ProfileLabel    = $null
+            Level           = $null
+            BlPresent       = $null
+            ElPresent       = $null
+            RpuPresent      = $null
+            BlCompat        = $null
+            HasConfigRecord = $false
+            ConfigValid     = $false
+            CodecTag        = $tag
+            ContainerKind   = $ContainerKind
+            Source          = ("тег видеопотока '{0}' (DOVI configuration record отсутствует)" -f $tag)
+            FallbackStatus  = 'not_applicable'
+            CheckIncomplete = $false
+        }
+    }
+
+    $fallbackStatus = ''
+    $checkIncomplete = $false
+
+    if ($NoDoviTool) {
+        $fallbackStatus = 'disabled'
+    } elseif (-not (Test-DvFallbackCandidate -Video $Video -ContainerKind $ContainerKind)) {
+        $fallbackStatus = 'not_applicable'
+    } elseif (-not $script:DoviTool) {
+        $fallbackStatus = 'dovi_tool_missing'
+    } else {
         $rpu = Join-Path ([IO.Path]::GetTempPath()) ('rpu_' + [guid]::NewGuid().ToString('N') + '.bin')
         try {
             $extract = Invoke-Capture -Exe $script:DoviTool -Arguments @(
                 'extract-rpu', '-l', '1', '-i', $File, '-o', $rpu
-            )
-            if ($extract.ExitCode -eq 0 -and (Test-Path -LiteralPath $rpu)) {
-                $info = Invoke-Capture -Exe $script:DoviTool -Arguments @('info', '-s', '-i', $rpu)
-                if ($info.Output -match 'Profile:\s*(\d+)') {
-                    $dvProfile = [int]$Matches[1]
-                    return [pscustomobject]@{
-                        HasDv        = $true
-                        Profile      = $dvProfile
-                        ProfileLabel = Get-DvProfileLabel $dvProfile $null
-                        Level        = $null
-                        BlPresent    = $null
-                        ElPresent    = $null
-                        RpuPresent   = $null
-                        BlCompat     = $null
-                        Source       = 'dovi_tool (RPU)'
+            ) -TimeoutSeconds $DoviTimeoutSeconds
+            if ($extract.TimedOut) {
+                $fallbackStatus = 'timeout'
+                $checkIncomplete = $true
+            } elseif ($extract.ExitCode -eq 0 -and (Test-Path -LiteralPath $rpu)) {
+                $info = Invoke-Capture -Exe $script:DoviTool -Arguments @('info', '-f', '0', '-i', $rpu) -TimeoutSeconds $DoviTimeoutSeconds
+                if ($info.TimedOut) {
+                    $fallbackStatus = 'timeout'
+                    $checkIncomplete = $true
+                } else {
+                    $dvProfile = ConvertFrom-DoviInfoJson $info.Output
+                    if ($null -ne $dvProfile) {
+                        return [pscustomobject]@{
+                            HasDv           = $true
+                            Profile         = $dvProfile
+                            ProfileLabel    = Get-DvProfileLabel $dvProfile $null
+                            Level           = $null
+                            BlPresent       = $null
+                            ElPresent       = $null
+                            RpuPresent      = $null
+                            BlCompat        = $null
+                            HasConfigRecord = $false
+                            ConfigValid     = $false
+                            CodecTag        = $tag
+                            ContainerKind   = $ContainerKind
+                            Source          = 'dovi_tool (RPU, JSON)'
+                            FallbackStatus  = 'found'
+                            CheckIncomplete = $false
+                        }
                     }
+                    $fallbackStatus = 'parse_failed'
                 }
+            } else {
+                $fallbackStatus = 'no_rpu'
             }
         } finally {
             if (Test-Path -LiteralPath $rpu) {
@@ -530,36 +753,117 @@ function Get-DvInfo {
         }
     }
 
+    $source = '—'
+    if ($fallbackStatus -eq 'timeout') { $source = 'dovi_tool (таймаут)' }
+    elseif ($fallbackStatus -eq 'disabled') { $source = '— (dovi_tool отключён)' }
+
     return [pscustomobject]@{
-        HasDv        = $false
-        Profile      = $null
-        ProfileLabel = $null
-        Level        = $null
-        BlPresent    = $null
-        ElPresent    = $null
-        RpuPresent   = $null
-        BlCompat     = $null
-        Source       = '—'
+        HasDv           = $false
+        Profile         = $null
+        ProfileLabel    = $null
+        Level           = $null
+        BlPresent       = $null
+        ElPresent       = $null
+        RpuPresent      = $null
+        BlCompat        = $null
+        HasConfigRecord = $false
+        ConfigValid     = $false
+        CodecTag        = $tag
+        ContainerKind   = $ContainerKind
+        Source          = $source
+        FallbackStatus  = $fallbackStatus
+        CheckIncomplete = $checkIncomplete
     }
 }
 
-# Вердикт совместимости с LG
+# Текстовая подпись состояния DOVI configuration record
+function Get-DvConfigText {
+    param($Info)
+
+    if (-not $Info.HasDv) { return '—' }
+    if (-not $Info.HasConfigRecord) { return 'нет' }
+    if ($Info.ConfigValid) { return 'да' }
+    return 'некорректен'
+}
+
+# Вердикт совместимости с LG с учётом контейнера, тега и DOVI config
 function Get-LgVideoVerdict {
     param($DvInfo)
 
+    $kind = ''
+    if ($DvInfo.PSObject.Properties['ContainerKind'] -and $DvInfo.ContainerKind) {
+        $kind = [string]$DvInfo.ContainerKind
+    }
+    $tag = ''
+    if ($DvInfo.PSObject.Properties['CodecTag'] -and $DvInfo.CodecTag) {
+        $tag = [string]$DvInfo.CodecTag
+    }
+    $hasConfig = ($DvInfo.PSObject.Properties['HasConfigRecord'] -and [bool]$DvInfo.HasConfigRecord)
+    $configValid = ($DvInfo.PSObject.Properties['ConfigValid'] -and [bool]$DvInfo.ConfigValid)
+    $incomplete = ($DvInfo.PSObject.Properties['CheckIncomplete'] -and [bool]$DvInfo.CheckIncomplete)
+
     if (-not $DvInfo.HasDv) {
+        if ($incomplete) {
+            return 'Dolby Vision не подтверждён — проверка RPU через dovi_tool прервана по таймауту'
+        }
         return 'без Dolby Vision — обычный remux в MP4 (HDR10/SDR)'
     }
     if ($null -eq $DvInfo.Profile) {
+        if ($kind -eq 'MKV') {
+            return 'Dolby Vision обнаружен, но профиль не определён — проверьте RPU через dovi_tool'
+        }
+        if ($tag -and -not $hasConfig) {
+            return ("Dolby Vision: тег '{0}' есть, но DOVI configuration record и профиль отсутствуют — требуется корректный remux в MP4" -f $tag)
+        }
         return 'Dolby Vision обнаружен, но профиль не определён'
     }
 
     switch ([int]$DvInfo.Profile) {
-        5 { return 'OK — прямой remux в MP4 (Profile 5 поддерживается LG)' }
-        7 { return 'НЕ поддерживается напрямую — требуется конвертация Profile 7 → 8.1 (dovi_tool)' }
-        8 { return ('OK — прямой remux в MP4 (Profile {0} поддерживается LG)' -f $DvInfo.ProfileLabel) }
-        default { return ('Profile {0} — совместимость с LG не гарантирована' -f $DvInfo.Profile) }
+        7 {
+            return 'НЕ поддерживается напрямую — требуется конвертация Profile 7 → 8.1 (dovi_tool) и remux в MP4 (тег dvh1/dvhe)'
+        }
+        5 {
+            return Get-LgRemuxVerdict -DvInfo $DvInfo -Kind $kind -Tag $tag -HasConfig $hasConfig -ConfigValid $configValid
+        }
+        8 {
+            return Get-LgRemuxVerdict -DvInfo $DvInfo -Kind $kind -Tag $tag -HasConfig $hasConfig -ConfigValid $configValid
+        }
+        default {
+            return ('Profile {0} — совместимость с LG не гарантирована' -f $DvInfo.Profile)
+        }
     }
+}
+
+# Вердикт для Profile 5/8: MKV требует remux, MP4 проверяет тег и конфигурацию
+function Get-LgRemuxVerdict {
+    param($DvInfo, [string]$Kind, [string]$Tag, [bool]$HasConfig, [bool]$ConfigValid)
+
+    $label = $DvInfo.ProfileLabel
+    if ($Kind -eq 'MKV') {
+        return ('MKV: требуется remux в MP4 — Profile {0} поддерживается LG (тег dvh1/dvhe и DOVI config)' -f $label)
+    }
+
+    if ($Kind -eq 'MP4' -or $Kind -eq 'MOV') {
+        $issues = @()
+        if (-not $HasConfig) {
+            $issues += 'нет DOVI configuration record'
+        } elseif (-not $ConfigValid) {
+            $issues += 'некорректный DOVI configuration record'
+        }
+        if (-not (Test-DvCodecTag $Tag)) {
+            $tagText = if ($Tag) { $Tag } else { '—' }
+            $issues += ("тег '{0}' не подходит (нужен dvh1 или dvhe)" -f $tagText)
+        }
+
+        if ($issues.Count -gt 0) {
+            return ('Profile {0} есть, но {1} — требуется remux в MP4 с тегом dvh1/dvhe и -strict unofficial' -f `
+                $label, ($issues -join '; '))
+        }
+        return ('OK — {0} с тегом {1} и корректным DOVI config (Profile {2} поддерживается LG)' -f `
+            $Kind, $Tag, $label)
+    }
+
+    return ('Profile {0} поддерживается LG — требуется MP4 с тегом dvh1/dvhe и DOVI config' -f $label)
 }
 
 function Get-ContainerDisplay {
@@ -611,7 +915,11 @@ function Get-FileInspection {
     $video = $videoStreams | Select-Object -First 1
     if (-not $video) { throw 'В файле нет видеопотока.' }
 
-    $dvInfo = Get-DvInfo -Probe $probe -Video $video -File $FilePath
+    $fmt = $probe.format
+    $containerKind = Get-ContainerKind -FormatName ([string]$fmt.format_name) -File $FilePath
+    $dvInfo = Get-DvInfo -Probe $probe -Video $video -File $FilePath `
+        -FormatName ([string]$fmt.format_name) -ContainerKind $containerKind `
+        -NoDoviTool ([bool]$NoDoviTool) -DoviTimeoutSeconds $DoviTimeoutSeconds
 
     $videoInfo = [pscustomobject]@{
         Index        = [int]$video.index
@@ -695,7 +1003,6 @@ function Get-FileInspection {
     $chapterCount = 0
     if ($probe.chapters) { $chapterCount = @($probe.chapters).Count }
 
-    $fmt = $probe.format
     $sizeBytes = ConvertTo-Decimal $fmt.size
     if ($null -eq $sizeBytes -or $sizeBytes -le 0) { $sizeBytes = $item.Length }
 
@@ -716,6 +1023,22 @@ function Get-FileInspection {
         if ($videoInfo.Codec -ne 'hevc') {
             $warnings += ('Dolby Vision в неподдерживаемом кодеке {0}' -f $videoInfo.Codec)
         }
+        if ($containerKind -eq 'MKV') {
+            $warnings += 'Dolby Vision в MKV: для LG требуется remux в MP4'
+        }
+        if ($containerKind -eq 'MP4' -or $containerKind -eq 'MOV') {
+            if (-not (Test-DvCodecTag ([string]$dvInfo.CodecTag))) {
+                $tagText = if ($dvInfo.CodecTag) { [string]$dvInfo.CodecTag } else { '—' }
+                $warnings += ("тег видео '{0}' не подходит для Dolby Vision в MP4 (нужен dvh1 или dvhe)" -f $tagText)
+            }
+            if (-not $dvInfo.HasConfigRecord) {
+                $warnings += 'отсутствует DOVI configuration record'
+            } elseif (-not $dvInfo.ConfigValid) {
+                $warnings += 'некорректный DOVI configuration record'
+            }
+        }
+    } elseif ($dvInfo.CheckIncomplete) {
+        $warnings += 'проверка RPU через dovi_tool прервана по таймауту — наличие Dolby Vision не подтверждено'
     }
 
     $incompatibleAudio = @($audioInfos | Where-Object { -not $_.Compatible })
@@ -802,6 +1125,7 @@ function Show-FileInspection {
                 (Format-FlagValue $dv.BlPresent), (Format-FlagValue $dv.ElPresent), (Format-FlagValue $dv.RpuPresent))
         }
         Write-Host ("    BL compat:    {0}" -f (Get-DvCompatText $dv.BlCompat))
+        Write-Host ("    DOVI config:  {0}" -f (Get-DvConfigText $dv))
         Write-Host ("    Источник:     {0}" -f $dv.Source)
     } else {
         Write-Host '  Dolby Vision: НЕТ'
@@ -906,6 +1230,7 @@ function Show-Summary {
     Write-Host ("  С неподдерживаемыми субтитрами: {0}" -f $badSubs)
 }
 
+if (-not $isDotSourced) {
 # --- main ---
 
 # Собираем входные файлы из путей и папок без дублей
@@ -1012,3 +1337,4 @@ if ($Json) {
 }
 
 if ($failCount -gt 0) { exit 1 }
+}

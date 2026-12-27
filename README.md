@@ -160,12 +160,14 @@ ffprobe -v error -show_streams -of json "movie_dv.mp4"
 
 Скрипт `scripts\Get-DolbyVisionInfo.ps1` только читает метаданные и показывает:
 
-- наличие и профиль Dolby Vision, level, флаги BL/EL/RPU, HDR10-совместимость;
+- наличие и профиль Dolby Vision, level, флаги BL/EL/RPU, HDR10-совместимость, состояние `DOVI configuration record` и тег видеопотока;
 - параметры видео, цвет и HDR10-метаданные;
-- вердикт для LG webOS (Profile 5/8 — remux, Profile 7 — конвертация в 8.1);
+- вердикт для LG webOS с учётом контейнера: MKV с DV требует remux в MP4, Profile 7 — конвертации в 8.1, а для MP4/MOV проверяются тег `dvh1`/`dvhe` и корректность `DOVI configuration record` (например, `hev1`/`hvc1` при наличии профиля DV помечается как неподходящий тег);
 - аудиодорожки: ID ffprobe и `a:N`, язык, title/описание, формат, каналы, частоту, битрейт, default/forced и действие при конвертации;
 - субтитры: ID, язык, описание, формат, default/forced и совместимость с MP4;
 - главы, вложения, количество видеопотоков и сводку по нескольким файлам.
+
+Fallback-определение профиля через `dovi_tool` выполняется только для HEVC в MKV и отсутствующей записи `DOVI configuration record`; каждый вызов ограничен таймаутом (`-DoviTimeoutSeconds`, по умолчанию 10 секунд), а `-NoDoviTool` полностью отключает запуск `dovi_tool`. Для MP4/MOV fallback не запускается: проверяются тег и `DOVI configuration record` из `ffprobe`.
 
 ```powershell
 # Один файл
@@ -173,6 +175,12 @@ ffprobe -v error -show_streams -of json "movie_dv.mp4"
 
 # Папка рекурсивно
 .\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies" -Recurse
+
+# Быстро, без запуска dovi_tool
+.\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies" -Recurse -NoDoviTool
+
+# Изменить таймаут fallback (секунды, по умолчанию 10)
+.\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies\movie.mkv" -DoviTimeoutSeconds 5
 
 # Машинно-читаемый вывод
 .\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies\movie.mkv" -Json
@@ -201,10 +209,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisi
 
 Заголовок Issue и Pull Request должен быть на английском языке, а тело (описание) — на русском языке.
 
-Тесты вспомогательных функций (проверка места, очистка `.dovi_tmp_*`, разбор частоты кадров и VFR, preflight и разбор версий):
+Тесты вспомогательных функций конвертера (проверка места, очистка `.dovi_tmp_*`, разбор частоты кадров и VFR, preflight и разбор версий) и инспектора (JSON-вывод `dovi_tool`, таймаут, теги и вердикты для MKV/MP4):
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-ConvertHelpers.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-InspectorHelpers.ps1
 ```
 
 ## Структура репозитория
@@ -221,5 +230,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-ConvertHelp
 │   ├── Get-DolbyVisionInfo.ps1
 │   └── Get-DV.bat
 └── tests/
-    └── Test-ConvertHelpers.ps1
+    ├── Test-ConvertHelpers.ps1
+    └── Test-InspectorHelpers.ps1
 ```
