@@ -9,6 +9,7 @@ try {
 
 $psExe = (Get-Process -Id $PID).Path
 $testScripts = @(
+    'Test-FileEncodings.ps1',
     'Test-ConvertHelpers.ps1',
     'Test-InspectorHelpers.ps1',
     'Test-SyntheticMedia.ps1'
