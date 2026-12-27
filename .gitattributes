@@ -1,0 +1,12 @@
+# Normalize line endings in the index (LF) and keep a predictable working tree.
+* text=auto eol=lf
+
+# PowerShell scripts: UTF-8 with BOM and CRLF in the working tree.
+# Git has no dedicated BOM attribute: the BOM is preserved as file content,
+# set by .editorconfig (charset = utf-8-bom) and enforced by
+# tests/Test-FileEncodings.ps1.
+*.ps1 text eol=crlf whitespace=cr-at-eol
+
+# Batch wrappers: ASCII and CRLF in the working tree.
+*.bat text eol=crlf whitespace=cr-at-eol
+*.cmd text eol=crlf whitespace=cr-at-eol
