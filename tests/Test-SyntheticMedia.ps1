@@ -502,6 +502,44 @@ try {
         Assert-Equal 3 $p8AudioCount 'аудиодорожки результата Profile 8'
     }
 
+    Test-Case 'DV Profile вне 5/7/8: Auto завершается ошибкой без создания MP4' {
+        $outDir = Join-Path $script:TempRoot 'out_dv_p4'
+        $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
+        $envMap = @{
+            'GR_TEST_REAL_FFPROBE'          = $script:RealFfprobe
+            'GR_TEST_FFPROBE_INPUT_FILE'    = $inputFull
+            'GR_TEST_FFPROBE_INPUT_PROFILE' = '4'
+            'GR_TEST_FFPROBE_OUTPUT_PROFILE' = '4'
+        }
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir
+        ) -MockDirs @((Join-Path $script:MockRoot 'ffprobe')) -Environment $envMap
+        Assert-True ($res.ExitCode -ne 0) 'Profile 4 должен давать ошибку'
+        Assert-Match $res.Output 'Profile 4 не поддерживается LG' 'ошибка содержит профиль'
+        Assert-Match $res.Output 'Profile 5 и 8\.x' 'ошибка перечисляет поддерживаемые профили'
+        Assert-Match $res.Output 'Рекомендация' 'ошибка содержит рекомендацию'
+        Assert-True ($res.Output -notmatch 'Проверка: OK') 'неподдерживаемый профиль не должен получать OK'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'multi_dv.mp4'))) 'MP4 для Profile 4 не создаётся'
+    }
+
+    Test-Case 'Пост-проверка отклоняет неподдерживаемый профиль DV в результате' {
+        $outDir = Join-Path $script:TempRoot 'out_dv_bad_output'
+        $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
+        $envMap = @{
+            'GR_TEST_REAL_FFPROBE'          = $script:RealFfprobe
+            'GR_TEST_FFPROBE_INPUT_FILE'    = $inputFull
+            'GR_TEST_FFPROBE_INPUT_PROFILE' = '8'
+            'GR_TEST_FFPROBE_OUTPUT_PROFILE' = '4'
+        }
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir
+        ) -MockDirs @((Join-Path $script:MockRoot 'ffprobe')) -Environment $envMap
+        Assert-True ($res.ExitCode -ne 0) 'неподдерживаемый профиль в результате должен давать ошибку'
+        Assert-Match $res.Output 'Проверка выходного файла не пройдена' 'сообщение о провале пост-проверки'
+        Assert-Match $res.Output 'профиль Dolby Vision 4 не поддерживается LG' 'пост-проверка называет профиль'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'multi_dv.mp4'))) 'некорректный MP4 должен удаляться'
+    }
+
     Test-Case 'DV Profile 7: dovi_tool, dovi_rpu bsf и очистка временных файлов' {
         $outDir = Join-Path $script:TempRoot 'out_dv_p7'
         $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
