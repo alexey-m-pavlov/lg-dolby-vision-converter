@@ -284,6 +284,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisi
 
 Работы по GitHub Issue ведутся в отдельной ветке вида `feature/IssueN`, где `N` — номер Issue.
 
+Ветка `master` защищена repository ruleset: прямой push, force-push и удаление запрещены. Изменения вносятся только через Pull Request с зелёным CI, актуальной веткой и разрешёнными обсуждениями. Разрешён только merge commit (squash и rebase отключены) для сохранения атомарных коммитов; head-ветка PR удаляется автоматически после merge.
+
 Заголовок Issue и Pull Request должен быть на английском языке, а тело (описание) — на русском языке.
 
 Форматирование, отступы и окончания строк заданы в [`.editorconfig`](.editorconfig) и [`.gitattributes`](.gitattributes): `.ps1` — UTF-8 with BOM/CRLF, `.bat` и `.cmd` — ASCII/CRLF, остальные текстовые файлы — UTF-8/LF.
