@@ -13,6 +13,9 @@
 # Temporary converter directories
 .dovi_tmp_*/
 
+# Conversion logs
+logs/
+
 # OS/editor files
 Thumbs.db
 Desktop.ini
