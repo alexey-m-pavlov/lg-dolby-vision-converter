@@ -193,5 +193,67 @@ Test-Case 'Remove-OrphanedTempDirs удаляет только осиротев�
     }
 }
 
+Test-Case 'Get-LaunchParametersText форматирует параметры для лога' {
+    $lines = @(Get-LaunchParametersText -BoundParameters ([ordered]@{
+        Path   = @('a.mkv', 'b.mkv')
+        Mode   = 'Auto'
+        Force  = $true
+        OutDir = ''
+    }))
+    $text = $lines -join "`n"
+    Assert-True ($text -match '-Path: a\.mkv, b\.mkv') 'массив путей должен перечисляться через запятую'
+    Assert-True ($text -match '-Mode: Auto') 'строковый параметр'
+    Assert-True ($text -match '-Force: вкл\.') 'включённый switch'
+    Assert-True ($text -match '-OutDir: \(пусто\)') 'пустое значение'
+
+    $emptyLines = @(Get-LaunchParametersText -BoundParameters @{})
+    Assert-Equal 1 $emptyLines.Count 'строка для пустого набора параметров'
+    Assert-True ($emptyLines[0] -match 'нет параметров') 'пустой набор параметров'
+}
+
+Test-Case 'Initialize-ConverterLog и Write-LogLine создают лог с временными метками' {
+    $oldLogFile = $script:LogFilePath
+    $logRoot = Join-Path ([IO.Path]::GetTempPath()) ('dovi_log_test_' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $logRoot -Force | Out-Null
+    try {
+        Assert-Throws -Message 'взаимоисключающие параметры лога' -Pattern 'одновременно.*LogPath.*LogDir' -Body {
+            Initialize-ConverterLog -LogPath (Join-Path $logRoot 'one.log') -LogDir $logRoot
+        }
+
+        $logFile = Initialize-ConverterLog -LogDir $logRoot
+        Assert-True ($logFile -and (Test-Path -LiteralPath $logFile)) 'лог в -LogDir должен создаваться'
+        Assert-True ($logFile -match 'Convert-DolbyVisionMp4_\d{8}_\d{6}_\d+\.log$') 'имя автоматического лога'
+
+        Write-LogLine 'первая строка'
+        Write-LogLine "строка один`nстрока два"
+        $text = Get-Content -LiteralPath $logFile -Raw
+        Assert-True ($text -match '\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] первая строка') 'строка лога с отметкой времени'
+        Assert-True ($text -match 'строка один\r?\n\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] строка два') 'многострочная запись лога'
+
+        $explicitLog = Join-Path $logRoot 'explicit.log'
+        Assert-Equal $explicitLog (Initialize-ConverterLog -LogPath $explicitLog) 'явный путь лога'
+        Write-LogLine 'явная запись'
+        Assert-True ((Get-Content -LiteralPath $explicitLog -Raw) -match 'явная запись') 'запись в явный лог'
+    } finally {
+        $script:LogFilePath = $oldLogFile
+        if (Test-Path -LiteralPath $logRoot) {
+            Remove-Item -LiteralPath $logRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+Test-Case 'Get-ToolVersionLines выводит версии и статусы из preflight' {
+    $preflight = [pscustomobject]@{
+        Checks = @(
+            [pscustomobject]@{ Name = 'ffmpeg'; Details = '9.1 (C:\ffmpeg.exe)'; Status = 'OK' }
+            [pscustomobject]@{ Name = 'dovi_tool'; Details = 'не найден (нужен только для Profile 7)'; Status = 'WARN' }
+        )
+    }
+    $text = (@(Get-ToolVersionLines -Preflight $preflight)) -join "`n"
+    Assert-True ($text -match 'ffmpeg: 9\.1 .*\[OK\]') 'строка ffmpeg'
+    Assert-True ($text -match 'dovi_tool: .*\[WARN\]') 'строка dovi_tool'
+    Assert-True ($text -match 'ffprobe: не проверено') 'отсутствующая проверка ffprobe'
+}
+
 Write-Host ("Итого: PASS {0}, FAIL {1}" -f $script:Passed, $script:Failed)
 if ($script:Failed -gt 0) { exit 1 }
