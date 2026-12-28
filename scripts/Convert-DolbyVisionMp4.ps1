@@ -18,10 +18,11 @@
     временные каталоги .dovi_tmp_* и выводится предупреждение для VFR-источников.
     Перед началом обработки выполняется preflight окружения: версии ffmpeg/ffprobe,
     BSF dovi_rpu/dovi_split, энкодеры eac3/ac3/aac и наличие dovi_tool.
-    Поддерживает пакетную обработку папок и рекурсивный обход.
+    Поддерживает несколько входных файлов и папок, пакетную обработку и рекурсивный обход.
 
 .PARAMETER Path
-    Входной MKV-файл или папка с MKV-файлами. Не требуется при -SelfCheck.
+    Один или несколько входных MKV-файлов и/или папок с MKV-файлами.
+    Не требуется при -SelfCheck.
 
 .PARAMETER OutDir
     Папка для готовых MP4. По умолчанию результаты создаются рядом с исходниками
@@ -115,6 +116,11 @@
 
     Покажет команды без фактического запуска ffmpeg и dovi_tool.
 
+.EXAMPLE
+    .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\a.mkv","D:\Movies\b.mkv" -OutDir "D:\Movies_DV"
+
+    Обработает несколько файлов за один запуск и сохранит результаты в Movies_DV.
+
 .NOTES
     Требования: Windows PowerShell 5.1+, FFmpeg 9.x (ffmpeg, ffprobe),
     dovi_tool.exe для Profile 7. Скрипт должен быть сохранён в UTF-8 with BOM.
@@ -122,8 +128,8 @@
 
 [CmdletBinding()]
 param(
-    [Parameter(Position = 0)]
-    [string]$Path,
+    [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+    [string[]]$Path,
 
     [string]$OutDir,
 
@@ -1226,7 +1232,7 @@ if ($SelfCheck) {
     exit 0
 }
 
-if (-not $Path) {
+if (-not $Path -or @($Path).Count -eq 0) {
     Write-Host 'Ошибка: укажите -Path <файл или папка> или используйте -SelfCheck.' -ForegroundColor Red
     exit 1
 }
@@ -1242,39 +1248,68 @@ foreach ($preflightWarning in $preflight.Warnings) {
     Write-Warning ("Проверка окружения: {0} — {1}" -f $preflightWarning.Name, $preflightWarning.Details)
 }
 
-# Определение входного файла или папки и сбор списка MKV
-$inputItem = Get-Item -LiteralPath $Path
-$inputRoot = $null
+# Сбор входных MKV из всех указанных файлов и папок без дублей
+$entries = @()
+$seenFiles = @{}
+$pathErrors = @()
+$cleanupRoots = @()
 
-if ($inputItem.PSIsContainer) {
-    $inputRoot = $inputItem.FullName
-
-    $gciParams = @{
-        LiteralPath = $inputItem.FullName
-        File        = $true
-        Filter      = '*.mkv'
+foreach ($rawPath in @($Path)) {
+    try {
+        $item = Get-Item -LiteralPath $rawPath
+    } catch {
+        $pathErrors += [pscustomobject]@{
+            Path  = $rawPath
+            Error = $_.Exception.Message
+        }
+        Write-Host ("ОШИБКА: {0}" -f $_.Exception.Message) -ForegroundColor Red
+        continue
     }
-    if ($Recurse) { $gciParams['Recurse'] = $true }
 
-    $files = @(Get-ChildItem @gciParams)
-} else {
-    $files = @($inputItem)
+    if ($item.PSIsContainer) {
+        $inputRoot = $item.FullName
+        $cleanupRoots += $inputRoot
+
+        # Для папки собираем MKV с сохранением её корня для структуры OutDir
+        $gciParams = @{
+            LiteralPath = $item.FullName
+            File        = $true
+            Filter      = '*.mkv'
+        }
+        if ($Recurse) { $gciParams['Recurse'] = $true }
+
+        $found = @(Get-ChildItem @gciParams | Sort-Object FullName)
+        foreach ($foundFile in $found) {
+            $key = $foundFile.FullName.ToLowerInvariant()
+            if (-not $seenFiles.ContainsKey($key)) {
+                $seenFiles[$key] = $true
+                $entries += [pscustomobject]@{
+                    File      = $foundFile
+                    InputRoot = $inputRoot
+                }
+            }
+        }
+    } else {
+        $cleanupRoots += $item.DirectoryName
+        $key = $item.FullName.ToLowerInvariant()
+        if (-not $seenFiles.ContainsKey($key)) {
+            $seenFiles[$key] = $true
+            $entries += [pscustomobject]@{
+                File      = $item
+                InputRoot = $null
+            }
+        }
+    }
 }
 
-if ($files.Count -eq 0) {
+if ($entries.Count -eq 0 -and $pathErrors.Count -eq 0) {
     Write-Host 'Файлы для обработки не найдены.'
     exit 0
 }
 
 # Убираем осиротевшие временные каталоги в целевых папках при старте
-$cleanupRoots = @()
 if ($TempDir) { $cleanupRoots += $TempDir }
 if ($OutDir) { $cleanupRoots += $OutDir }
-if ($inputRoot) {
-    $cleanupRoots += $inputRoot
-} elseif (-not $inputItem.PSIsContainer) {
-    $cleanupRoots += $inputItem.DirectoryName
-}
 if ($cleanupRoots.Count -gt 0) {
     $removedAtStart = Remove-OrphanedTempDirs -Roots $cleanupRoots -Force:$CleanTemp
     if ($removedAtStart -gt 0) {
@@ -1284,15 +1319,16 @@ if ($cleanupRoots.Count -gt 0) {
 
 # Пакетная обработка файлов с подсчётом успехов и ошибок
 $ok = 0
-$fail = 0
+$fail = $pathErrors.Count
 
 # Обрабатываем файлы по одному, ошибки не прерывают пакет
-for ($i = 0; $i -lt $files.Count; $i++) {
-    $file = $files[$i]
-    Write-Host ("[{0}/{1}] {2}" -f ($i + 1), $files.Count, $file.FullName) -ForegroundColor Cyan
+for ($i = 0; $i -lt $entries.Count; $i++) {
+    $entry = $entries[$i]
+    $file = $entry.File
+    Write-Host ("[{0}/{1}] {2}" -f ($i + 1), $entries.Count, $file.FullName) -ForegroundColor Cyan
 
     try {
-        Convert-OneFile -File $file -InputRoot $inputRoot
+        Convert-OneFile -File $file -InputRoot $entry.InputRoot
         $ok++
     } catch {
         $fail++

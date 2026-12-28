@@ -12,9 +12,9 @@
 - `docs/RESEARCH.md` — технические изыскания: профили Dolby Vision, возможности LG, флаги FFmpeg, `dovi_tool`, аудио, субтитры и ограничения.
 - `scripts/Common.psm1` — общий модуль helper-функций (поиск инструментов, запуск нативных команд, чтение ffprobe, определение Dolby Vision), подключаемый из обоих скриптов.
 - `scripts/Convert-DolbyVisionMp4.ps1` — основной конвертер (PowerShell 5.1+).
-- `scripts/Convert-DV.bat` — drag-and-drop обёртка для запуска PowerShell-скрипта.
+- `scripts/Convert-DV.bat` — drag-and-drop обёртка конвертера: несколько файлов/папок, автоматический `-Recurse` для папок, дополнительные параметры через командную строку или `DV_EXTRA_ARGS`.
 - `scripts/Get-DolbyVisionInfo.ps1` — read-only инспектор DV/аудио/субтитров (текст и JSON).
-- `scripts/Get-DV.bat` — drag-and-drop обёртка для инспектора.
+- `scripts/Get-DV.bat` — drag-and-drop обёртка инспектора: несколько файлов/папок, автоматический `-Recurse` для папок, дополнительные параметры через командную строку или `DV_EXTRA_ARGS`.
 - `tests/Run-AllTests.ps1` — запуск всех тестов одной командой.
 - `tests/Test-ConvertHelpers.ps1` — тесты вспомогательных функций конвертера (место на диске, очистка `.dovi_tmp_*`, VFR, preflight и разбор версий).
 - `tests/Test-InspectorHelpers.ps1` — тесты вспомогательных функций инспектора.
