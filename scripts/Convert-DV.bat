@@ -1,18 +1,50 @@
 @echo off
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
 
-rem Require a dropped file or folder
-if "%~1"=="" (
-    echo Drag and drop an MKV file or a folder onto this .bat file.
+rem Drag and drop one or more MKV files or folders onto this .bat file.
+rem Options can be passed after paths, or via DV_EXTRA_ARGS for drag-and-drop.
+
+set "SCRIPT_DIR=%~dp0"
+set "SCRIPT_NAME=%~nx0"
+set "PATHS="
+set "EXTRA="
+set "HAS_DIR="
+set "SEEN_OPTION="
+
+:parse_args
+if "%~1"=="" goto args_done
+if defined SEEN_OPTION goto add_extra
+set "ARG=%~1"
+if "%ARG:~0,1%"=="-" (
+    set "SEEN_OPTION=1"
+    goto add_extra
+)
+set "PATHS=%PATHS% "%~1""
+if exist "%~1\" set "HAS_DIR=1"
+shift
+goto parse_args
+
+:add_extra
+set "EXTRA=%EXTRA% "%~1""
+shift
+goto parse_args
+
+:args_done
+if defined DV_EXTRA_ARGS set "EXTRA=%EXTRA% %DV_EXTRA_ARGS%"
+if not defined PATHS if not defined EXTRA (
+    echo Drag and drop one or more MKV files or folders onto this .bat file.
+    echo Or run: "%SCRIPT_NAME%" [files or folders] [PowerShell options]
+    echo Extra options for drag-and-drop: set DV_EXTRA_ARGS=-Audio Copy -Force
     pause
     exit /b 1
 )
+set "RECURSE_OPT="
+if defined HAS_DIR set "RECURSE_OPT=-Recurse"
 
 rem Run converter via -File to preserve spaces in paths
 powershell.exe -NoProfile -ExecutionPolicy Bypass ^
-  -File "%~dp0Convert-DolbyVisionMp4.ps1" ^
-  -Path "%~1" ^
-  -Force
+  -File "%SCRIPT_DIR%Convert-DolbyVisionMp4.ps1" ^
+  %PATHS% %RECURSE_OPT% %EXTRA%
 
 rem Show errors and keep the window open
 set "RC=%ERRORLEVEL%"
