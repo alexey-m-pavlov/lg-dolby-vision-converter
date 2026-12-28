@@ -124,6 +124,64 @@ function Invoke-ScriptCapture {
     }
 }
 
+function Invoke-CmdCapture {
+    param(
+        [string]$BatchPath,
+        [string[]]$Arguments = @(),
+        [hashtable]$Environment = @{}
+    )
+
+    # Запуск BAT-обёртки через cmd.exe с перехватом вывода и кода возврата
+    $savedEnvironment = @{}
+    foreach ($key in @($Environment.Keys)) {
+        $savedEnvironment[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+        [Environment]::SetEnvironmentVariable($key, [string]$Environment[$key], 'Process')
+    }
+
+    $code = -1
+    $output = ''
+    try {
+        $argLine = ''
+        foreach ($arg in $Arguments) {
+            $argLine += ' "' + ([string]$arg).Replace('"', '\"') + '"'
+        }
+        $commandLine = '/d /s /c ""' + $BatchPath + '"' + $argLine + '"'
+
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $env:ComSpec
+        $psi.Arguments = $commandLine
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = $psi
+        [void]$process.Start()
+        # Параллельное чтение потоков исключает взаимную блокировку на заполненных каналах
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $process.StandardInput.WriteLine()
+        $process.StandardInput.Close()
+        $process.WaitForExit()
+        $stdout = $stdoutTask.Result
+        $stderr = $stderrTask.Result
+        $code = $process.ExitCode
+        $process.Dispose()
+        $output = $stdout + $stderr
+    } finally {
+        foreach ($key in @($savedEnvironment.Keys)) {
+            [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key], 'Process')
+        }
+    }
+
+    return [pscustomobject]@{
+        ExitCode = $code
+        Output   = $output
+    }
+}
+
 function Get-RealProbe {
     param([string]$File)
 
@@ -591,6 +649,114 @@ try {
         Assert-Equal 0 $leftoverTemp.Count 'временные каталоги .dovi_tmp_* должны удаляться'
         $leftoverHevc = @(Get-ChildItem -LiteralPath $outDir -Force -Recurse -Filter '*.hevc' -ErrorAction SilentlyContinue)
         Assert-Equal 0 $leftoverHevc.Count 'временные HEVC-файлы должны удаляться'
+    }
+
+    Test-Case 'Конвертер: несколько файлов и папка с -Recurse' {
+        $multiDir = Join-Path $script:TempRoot 'Мультифайлы с пробелами'
+        $nestedDir = Join-Path $multiDir 'Вложенная папка'
+        New-Item -ItemType Directory -Path $nestedDir -Force | Out-Null
+        $firstMkv = Join-Path $multiDir 'Первый файл.mkv'
+        $secondMkv = Join-Path $nestedDir 'Второй файл.mkv'
+        Copy-Item -LiteralPath $multiMkv -Destination $firstMkv
+        Copy-Item -LiteralPath $subtitleMkv -Destination $secondMkv
+
+        $outMulti = Join-Path $script:TempRoot 'Результат мультифайлов'
+        $resMulti = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            $firstMkv, $secondMkv, '-OutDir', $outMulti, '-Audio', 'Copy'
+        )
+        Assert-OutputSuccess $resMulti 'конвертация нескольких файлов'
+        Assert-True (Test-Path -LiteralPath (Join-Path $outMulti 'Первый файл_dv.mp4')) 'нет результата для первого файла'
+        Assert-True (Test-Path -LiteralPath (Join-Path $outMulti 'Второй файл_dv.mp4')) 'нет результата для второго файла'
+
+        $outFolder = Join-Path $script:TempRoot 'Результат папки'
+        $resFolder = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            $multiDir, '-OutDir', $outFolder, '-Recurse', '-Audio', 'Copy'
+        )
+        Assert-OutputSuccess $resFolder 'рекурсивная конвертация папки'
+        Assert-True (Test-Path -LiteralPath (Join-Path $outFolder 'Первый файл_dv.mp4')) 'нет результата верхнего уровня'
+        Assert-True (Test-Path -LiteralPath (Join-Path $outFolder 'Вложенная папка\Второй файл_dv.mp4')) 'нет вложенного результата'
+    }
+
+    Test-Case 'Convert-DV.bat через cmd.exe: файлы, папка, параметры и отсутствие -Force по умолчанию' {
+        $scriptsDir = Join-Path $script:RepoRoot 'scripts'
+        $convertBat = Join-Path $scriptsDir 'Convert-DV.bat'
+        $batDir = Join-Path $script:TempRoot 'BAT тест'
+        $batNested = Join-Path $batDir 'Подпапка'
+        New-Item -ItemType Directory -Path $batNested -Force | Out-Null
+        $batFirst = Join-Path $batDir 'First file.mkv'
+        $batSecond = Join-Path $batNested 'Второй файл.mkv'
+        Copy-Item -LiteralPath $multiMkv -Destination $batFirst
+        Copy-Item -LiteralPath $subtitleMkv -Destination $batSecond
+
+        $batOut = Join-Path $script:TempRoot 'BAT out with spaces'
+        $resFiles = Invoke-CmdCapture -BatchPath $convertBat -Arguments @(
+            $batFirst, $batSecond, '-OutDir', $batOut, '-Audio', 'Copy'
+        )
+        Assert-OutputSuccess $resFiles 'Convert-DV.bat с несколькими файлами'
+        $firstOut = Join-Path $batOut 'First file_dv.mp4'
+        $secondOut = Join-Path $batOut 'Второй файл_dv.mp4'
+        Assert-True (Test-Path -LiteralPath $firstOut) 'BAT не создал результат для первого файла'
+        Assert-True (Test-Path -LiteralPath $secondOut) 'BAT не создал результат для второго файла'
+
+        $batFolderOut = Join-Path $script:TempRoot 'BAT folder out'
+        $resFolder = Invoke-CmdCapture -BatchPath $convertBat -Arguments @(
+            $batDir, '-OutDir', $batFolderOut, '-Audio', 'Copy'
+        )
+        Assert-OutputSuccess $resFolder 'Convert-DV.bat с папкой'
+        Assert-True (Test-Path -LiteralPath (Join-Path $batFolderOut 'First file_dv.mp4')) 'BAT не обработал файл верхнего уровня'
+        Assert-True (Test-Path -LiteralPath (Join-Path $batFolderOut 'Подпапка\Второй файл_dv.mp4')) 'BAT не передал -Recurse для папки'
+    }
+
+    Test-Case 'Convert-DV.bat: DV_EXTRA_ARGS и перезапись только с -Force' {
+        $scriptsDir = Join-Path $script:RepoRoot 'scripts'
+        $convertBat = Join-Path $scriptsDir 'Convert-DV.bat'
+        $batOut = Join-Path $script:TempRoot 'BAT env out with spaces'
+        $batInput = Join-Path $script:TempRoot 'BAT env input.mkv'
+        Copy-Item -LiteralPath $multiMkv -Destination $batInput
+
+        $resEnv = Invoke-CmdCapture -BatchPath $convertBat -Arguments @($batInput) -Environment @{
+            'DV_EXTRA_ARGS' = ('-OutDir "{0}" -Audio Copy' -f $batOut)
+        }
+        Assert-OutputSuccess $resEnv 'Convert-DV.bat с DV_EXTRA_ARGS'
+        $envOut = Join-Path $batOut 'BAT env input_dv.mp4'
+        Assert-True (Test-Path -LiteralPath $envOut) 'DV_EXTRA_ARGS с -OutDir не применён'
+
+        Set-Content -LiteralPath $envOut -Value 'sentinel' -Encoding Ascii
+        $resSkip = Invoke-CmdCapture -BatchPath $convertBat -Arguments @($batInput) -Environment @{
+            'DV_EXTRA_ARGS' = ('-OutDir "{0}" -Audio Copy' -f $batOut)
+        }
+        Assert-OutputSuccess $resSkip 'Convert-DV.bat без -Force'
+        Assert-Equal 'sentinel' ((Get-Content -LiteralPath $envOut -Raw).Trim()) 'без -Force существующий файл должен пропускаться'
+
+        $resForce = Invoke-CmdCapture -BatchPath $convertBat -Arguments @(
+            $batInput, '-OutDir', $batOut, '-Audio', 'Copy', '-Force'
+        )
+        Assert-OutputSuccess $resForce 'Convert-DV.bat с -Force'
+        Assert-True ((Get-Content -LiteralPath $envOut -Raw).Trim() -ne 'sentinel') 'с -Force результат должен перезаписываться'
+    }
+
+    Test-Case 'Get-DV.bat через cmd.exe: несколько файлов, папка и DV_EXTRA_ARGS' {
+        $scriptsDir = Join-Path $script:RepoRoot 'scripts'
+        $getBat = Join-Path $scriptsDir 'Get-DV.bat'
+        $inspectDir = Join-Path $script:TempRoot 'Инспектор BAT'
+        $inspectNested = Join-Path $inspectDir 'Sub'
+        New-Item -ItemType Directory -Path $inspectNested -Force | Out-Null
+        $inspectFirst = Join-Path $inspectDir 'first.mkv'
+        $inspectSecond = Join-Path $inspectNested 'second.mkv'
+        Copy-Item -LiteralPath $multiMkv -Destination $inspectFirst
+        Copy-Item -LiteralPath $subtitleMkv -Destination $inspectSecond
+
+        $resMulti = Invoke-CmdCapture -BatchPath $getBat -Arguments @($inspectFirst, $inspectSecond) -Environment @{
+            'DV_EXTRA_ARGS' = '-Json -NoDoviTool'
+        }
+        Assert-OutputSuccess $resMulti 'Get-DV.bat с несколькими файлами'
+        Assert-Equal 2 ([regex]::Matches($resMulti.Output, '"Path"').Count) 'в JSON-выводе должно быть два файла'
+
+        $resFolder = Invoke-CmdCapture -BatchPath $getBat -Arguments @($inspectDir) -Environment @{
+            'DV_EXTRA_ARGS' = '-Json -NoDoviTool'
+        }
+        Assert-OutputSuccess $resFolder 'Get-DV.bat с папкой'
+        Assert-Equal 2 ([regex]::Matches($resFolder.Output, '"Path"').Count) 'папка должна обходиться рекурсивно'
     }
 
     Write-Host ("Итого: PASS {0}, FAIL {1}" -f $script:Passed, $script:Failed)
