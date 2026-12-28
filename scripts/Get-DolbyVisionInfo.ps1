@@ -47,6 +47,11 @@
 
     Быстро проверит папку без запуска dovi_tool.
 
+.EXAMPLE
+    .\scripts\Get-DolbyVisionInfo.ps1 -Path "D:\Movies\a.mkv","D:\Movies\b.mkv" -Json
+
+    Проверит несколько файлов за один запуск и выведет JSON.
+
 .NOTES
     Требования: Windows PowerShell 5.1+, FFprobe из состава FFmpeg 9.x.
     dovi_tool.exe опционален и нужен только для fallback-определения профиля DV
@@ -57,7 +62,7 @@
 
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true, Position = 0)]
+    [Parameter(Mandatory = $true, Position = 0, ValueFromRemainingArguments = $true)]
     [string[]]$Path,
 
     [switch]$Recurse,
