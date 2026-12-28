@@ -45,7 +45,33 @@
 .\scripts\Convert-DolbyVisionMp4.ps1 -Path "D:\Movies\movie.mkv" -DryRun
 ```
 
-Или перетащите MKV/папку на `scripts\Convert-DV.bat`.
+Или перетащите один или несколько MKV/папок на `scripts\Convert-DV.bat`.
+
+## BAT-обёртки
+
+`scripts\Convert-DV.bat` и `scripts\Get-DV.bat` поддерживают перетаскивание:
+
+- нескольких файлов за один запуск — обрабатываются все перетащенные файлы;
+- папок — для них автоматически передаётся `-Recurse`, поэтому вложенные папки тоже обходятся.
+
+Дополнительные параметры PowerShell-скриптов можно передать после путей:
+
+```bat
+scripts\Convert-DV.bat "D:\Movies\movie.mkv" "D:\Movies\movie2.mkv" -OutDir "D:\Movies_DV" -Audio Copy
+scripts\Get-DV.bat "D:\Movies\movie.mkv" "D:\Movies\movie2.mkv" -Json -NoDoviTool
+```
+
+Для запуска перетаскиванием (когда пути подставляются Проводником) параметры можно задать через переменную окружения `DV_EXTRA_ARGS`:
+
+```bat
+set DV_EXTRA_ARGS=-OutDir "D:\Movies_DV" -Audio Copy -Force
+scripts\Convert-DV.bat "D:\Movies\movie.mkv" "D:\Movies\movie2.mkv"
+
+set DV_EXTRA_ARGS=-Json -NoDoviTool
+scripts\Get-DV.bat "D:\Movies\movie.mkv" "D:\Movies\movie2.mkv"
+```
+
+`Convert-DV.bat` больше не добавляет `-Force` автоматически: существующие результаты пропускаются, а перезапись выполняется только при явной передаче `-Force` (аргументом или через `DV_EXTRA_ARGS`).
 
 ## Поддерживаемые профили Dolby Vision
 
@@ -57,7 +83,7 @@ LG webOS воспроизводит Dolby Vision **Profile 5** и **Profile 8.x*
 
 | Параметр | Значение по умолчанию | Описание |
 |---|---|---|
-| `-Path` | обязательный | Файл или папка с MKV. |
+| `-Path` | обязательный | Один или несколько MKV-файлов и/или папок с MKV. В PowerShell можно перечислить пути через запятую или передать позиционно. |
 | `-OutDir` | рядом с исходником | Папка для результатов; при обходе папки сохраняется структура подпапок. |
 | `-Mode` | `Auto` | `Auto` — P7 конвертировать, P5/P8 remux, профили вне 5/7/8 и неопределённый профиль — ошибка; `Remux` — всегда только remux (неподдерживаемые профили — ошибка); `P7ToP81` — принудительно P7→8.1. |
 | `-Audio` | `Auto` | Режим обработки выбранных дорожек: `Auto`, `Eac3`, `Ac3`, `Aac`, `Copy`. В `Auto` совместимые дорожки копируются, остальные перекодируются в E-AC3. |
@@ -203,7 +229,7 @@ Fallback-определение профиля через `dovi_tool` выпол
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisionInfo.ps1" -Path "D:\Movies\movie.mkv"
 ```
 
-Также можно перетащить MKV/MP4-файл или папку на `scripts\Get-DV.bat`.
+Также можно перетащить один или несколько MKV/MP4-файлов или папок на `scripts\Get-DV.bat` (для папок автоматически добавляется `-Recurse`, дополнительные параметры передаются так же, как у `Convert-DV.bat`).
 
 ## Ограничения
 
@@ -246,7 +272,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-InspectorHe
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMedia.ps1
 ```
 
-`Test-SyntheticMedia.ps1` сам создаёт через `ffmpeg lavfi` временные MKV с несколькими аудиодорожками и текстовыми субтитрами и проверяет: конвертацию совместимого и несовместимого аудио, перенос субтитров, файл без Dolby Vision, `-DryRun`, `-AudioTracks`, JSON-вывод инспектора, пути с пробелами и кириллицей, неверные ID и ошибки чтения. DV-сценарии Profile 7/8 проверяются через моки `ffprobe`, `dovi_tool` и `ffmpeg` из `tests/mocks/`. Временные файлы удаляются автоматически; сгенерированные медиафайлы в репозиторий не коммитятся.
+`Test-SyntheticMedia.ps1` сам создаёт через `ffmpeg lavfi` временные MKV с несколькими аудиодорожками и текстовыми субтитрами и проверяет: конвертацию совместимого и несовместимого аудио, перенос субтитров, файл без Dolby Vision, `-DryRun`, `-AudioTracks`, JSON-вывод инспектора, пути с пробелами и кириллицей, неверные ID и ошибки чтения, обработку нескольких файлов и папок с `-Recurse`, а также запуск `Convert-DV.bat` и `Get-DV.bat` через `cmd.exe` с несколькими файлами, папками, `DV_EXTRA_ARGS` и без автоматического `-Force`. DV-сценарии Profile 7/8 проверяются через моки `ffprobe`, `dovi_tool` и `ffmpeg` из `tests/mocks/`. Временные файлы удаляются автоматически; сгенерированные медиафайлы в репозиторий не коммитятся.
 
 `Test-FileEncodings.ps1` проверяет, что все `.ps1` и `.psm1` сохранены в UTF-8 with BOM с переводами строк CRLF, а `.bat` и `.cmd` — в ASCII с CRLF:
 
