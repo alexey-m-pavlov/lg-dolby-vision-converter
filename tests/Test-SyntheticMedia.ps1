@@ -622,6 +622,10 @@ try {
         ) -MockDirs $mockDirs -Environment $envMap
         Assert-OutputSuccess $res 'конвертация Profile 7 с моками'
         Assert-Match $res.Output 'DOVI profile 8' 'пост-проверка должна видеть Profile 8'
+        Assert-Match $res.Output 'Этап 1/4: Извлечение HEVC' 'этап извлечения HEVC'
+        Assert-Match $res.Output 'Этап 2/4: dovi_tool: Profile 7 -> Profile 8\.1' 'этап dovi_tool'
+        Assert-Match $res.Output 'Этап 3/4: Сборка MP4' 'этап сборки MP4'
+        Assert-Match $res.Output 'Этап 4/4: Проверка результата' 'этап проверки результата'
 
         $outFile = Join-Path $outDir 'multi_dv.mp4'
         Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 для Profile 7 не создан'
@@ -757,6 +761,107 @@ try {
         }
         Assert-OutputSuccess $resFolder 'Get-DV.bat с папкой'
         Assert-Equal 2 ([regex]::Matches($resFolder.Output, '"Path"').Count) 'папка должна обходиться рекурсивно'
+    }
+
+    Test-Case 'Логирование: -LogDir и -LogPath сохраняют параметры, версии, команды, этапы и итог' {
+        $logDir = Join-Path $script:TempRoot 'Логи конвертации'
+        $logOutDir = Join-Path $script:TempRoot 'out_logging'
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $logOutDir, '-LogDir', $logDir
+        )
+        Assert-OutputSuccess $res 'конвертация с -LogDir'
+        Assert-Match $res.Output 'Лог: ' 'в выводе должен быть путь к логу'
+
+        $logFiles = @(Get-ChildItem -LiteralPath $logDir -Filter '*.log' -File)
+        Assert-Equal 1 $logFiles.Count 'в -LogDir должен создаваться один лог'
+        $logText = Get-Content -LiteralPath $logFiles[0].FullName -Raw
+        Assert-Match $logText '=== LG Dolby Vision Converter ===' 'заголовок лога'
+        Assert-Match $logText '-Path: ' 'параметр Path в логе'
+        Assert-Match $logText '-LogDir: ' 'параметр LogDir в логе'
+        Assert-Match $logText 'Версии инструментов:' 'раздел версий инструментов'
+        Assert-Match $logText 'ffmpeg: .*\[OK\]' 'версия ffmpeg в логе'
+        Assert-Match $logText 'ffprobe: .*\[OK\]' 'версия ffprobe в логе'
+        Assert-Match $logText 'dovi_tool: ' 'версия dovi_tool в логе'
+        Assert-Match $logText 'Этап 1/2: Сборка MP4' 'этап сборки MP4 в логе'
+        Assert-Match $logText 'Этап 2/2: Проверка результата' 'этап проверки в логе'
+        Assert-Match $logText 'Команда: ".*ffmpeg' 'команда ffmpeg в логе'
+        Assert-Match $logText '\| Output #0' 'вывод ffmpeg в логе'
+        Assert-Match $logText 'Результат: успешно' 'итог по файлу в логе'
+        Assert-Match $logText '\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]' 'временные метки в логе'
+
+        $explicitLog = Join-Path $script:TempRoot 'explicit-converter.log'
+        $explicitOutDir = Join-Path $script:TempRoot 'out_logging_explicit'
+        $resExplicit = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $explicitOutDir, '-LogPath', $explicitLog
+        )
+        Assert-OutputSuccess $resExplicit 'конвертация с -LogPath'
+        Assert-True (Test-Path -LiteralPath $explicitLog) 'лог по -LogPath не создан'
+        $explicitText = Get-Content -LiteralPath $explicitLog -Raw
+        Assert-Match $explicitText 'Этап 1/2: Сборка MP4' 'этапы в явном логе'
+        Assert-Match $explicitText 'Готово: успешно 1, ошибок 0' 'итог запуска в явном логе'
+
+        $resBoth = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $explicitOutDir, '-LogPath', $explicitLog, '-LogDir', $logDir
+        )
+        Assert-True ($resBoth.ExitCode -ne 0) 'одновременные -LogPath и -LogDir должны давать ошибку'
+        Assert-Match $resBoth.Output 'Нельзя одновременно указывать -LogPath и -LogDir' 'сообщение о конфликте параметров лога'
+    }
+
+    Test-Case 'Логирование: при ошибке лог сохраняет команду, вывод и текст ошибки' {
+        $outDir = Join-Path $script:TempRoot 'out_logging_error'
+        $logPath = Join-Path $script:TempRoot 'logs\error-conversion.log'
+        $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
+        $envMap = @{
+            'GR_TEST_REAL_FFPROBE'          = $script:RealFfprobe
+            'GR_TEST_FFPROBE_INPUT_FILE'    = $inputFull
+            'GR_TEST_FFPROBE_INPUT_PROFILE' = '8'
+            'GR_TEST_FFPROBE_OUTPUT_PROFILE' = '4'
+        }
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir, '-LogPath', $logPath
+        ) -MockDirs @((Join-Path $script:MockRoot 'ffprobe')) -Environment $envMap
+        Assert-True ($res.ExitCode -ne 0) 'некорректный результат должен давать ошибку'
+        Assert-Match $res.Output 'Проверка выходного файла не пройдена' 'ошибка проверки в консоли'
+        Assert-Match $res.Output 'Лог: ' 'путь к логу при ошибке в консоли'
+
+        Assert-True (Test-Path -LiteralPath $logPath) 'лог при ошибке должен сохраняться'
+        $logText = Get-Content -LiteralPath $logPath -Raw
+        Assert-Match $logText 'Команда: ".*ffmpeg' 'команда ffmpeg в логе ошибки'
+        Assert-Match $logText '\| Output #0' 'вывод ffmpeg в логе ошибки'
+        Assert-Match $logText 'ОШИБКА: Проверка выходного файла не пройдена' 'текст ошибки в логе'
+        Assert-Match $logText 'профиль Dolby Vision 4' 'детали ошибки в логе'
+        Assert-Match $logText 'Готово: успешно 0, ошибок 1' 'итог с ошибкой в логе'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'multi_dv.mp4'))) 'некорректный MP4 должен удаляться'
+    }
+
+    Test-Case 'Режимы -Quiet и -Verbose управляют выводом в консоль' {
+        $quietOut = Join-Path $script:TempRoot 'out_quiet'
+        $resQuiet = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $quietOut, '-Quiet'
+        )
+        Assert-OutputSuccess $resQuiet 'конвертация с -Quiet'
+        Assert-True (Test-Path -LiteralPath (Join-Path $quietOut 'multi_dv.mp4')) 'MP4 при -Quiet не создан'
+        Assert-True ($resQuiet.Output -notmatch 'Этап') '-Quiet не должен выводить этапы'
+        Assert-True ($resQuiet.Output -notmatch 'Видео:') '-Quiet не должен выводить сводку по дорожкам'
+        Assert-True ($resQuiet.Output -notmatch 'Проверка: OK') '-Quiet не должен выводить строку проверки'
+        Assert-Match $resQuiet.Output 'Готово: успешно 1, ошибок 0' 'итоговая сводка при -Quiet'
+
+        $verboseOut = Join-Path $script:TempRoot 'out_verbose'
+        $resVerbose = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $verboseOut, '-Verbose'
+        )
+        Assert-OutputSuccess $resVerbose 'конвертация с -Verbose'
+        Assert-Match $resVerbose.Output 'Параметры запуска:' 'параметры запуска при -Verbose'
+        Assert-Match $resVerbose.Output 'Версии инструментов:' 'версии инструментов при -Verbose'
+        Assert-Match $resVerbose.Output 'Этап 1/2: Сборка MP4' 'этапы при -Verbose'
+        Assert-Match $resVerbose.Output 'Команда: ".*ffmpeg' 'команда ffmpeg при -Verbose'
+
+        $conflictOut = Join-Path $script:TempRoot 'out_quiet_verbose'
+        $resConflict = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $conflictOut, '-Quiet', '-Verbose'
+        )
+        Assert-True ($resConflict.ExitCode -ne 0) 'одновременные -Quiet и -Verbose должны давать ошибку'
+        Assert-Match $resConflict.Output 'Нельзя одновременно использовать -Quiet и -Verbose' 'сообщение о конфликте режимов'
     }
 
     Write-Host ("Итого: PASS {0}, FAIL {1}" -f $script:Passed, $script:Failed)

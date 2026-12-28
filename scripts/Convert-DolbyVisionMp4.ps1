@@ -83,6 +83,23 @@
 .PARAMETER SelfCheck
     Проверить окружение и вывести таблицу проверок без обработки файлов.
 
+.PARAMETER LogPath
+    Путь к файлу лога для текущего запуска. Лог содержит параметры запуска, версии
+    инструментов, команды и их вывод, этапы и итог по каждому файлу. Взаимоисключающий
+    с -LogDir.
+
+.PARAMETER LogDir
+    Папка для лога текущего запуска; имя файла формируется автоматически
+    (Convert-DolbyVisionMp4_YYYYMMDD_HHMMSS_PID.log). Взаимоисключающий с -LogPath.
+
+.PARAMETER Quiet
+    Минимальный вывод в консоль: только ошибки, предупреждения и итоговая сводка.
+    Полный вывод команд и этапов при этом сохраняется в лог, если задан -LogDir/-LogPath.
+
+.PARAMETER Verbose
+    Подробный вывод в консоль: команды внешних инструментов, параметры запуска и версии
+    инструментов. Использует стандартный общий параметр PowerShell -Verbose.
+
 .EXAMPLE
     .\scripts\Convert-DolbyVisionMp4.ps1 -SelfCheck
 
@@ -155,7 +172,11 @@ param(
 
     [string]$TempDir,
     [switch]$CleanTemp,
-    [switch]$SelfCheck
+    [switch]$SelfCheck,
+
+    [string]$LogPath,
+    [string]$LogDir,
+    [switch]$Quiet
 )
 
 $ErrorActionPreference = 'Stop'
@@ -170,6 +191,152 @@ if (-not $isDotSourced) {
     $script:Ffmpeg   = Resolve-Tool 'ffmpeg' -Optional
     $script:Ffprobe  = Resolve-Tool 'ffprobe' -Optional
     $script:DoviTool = Resolve-Tool 'dovi_tool' -Optional
+}
+
+# Уровень вывода в консоль: 0 — Quiet, 1 — обычный, 2 — Verbose
+$script:UiLevel = 1
+if ($PSBoundParameters.ContainsKey('Verbose') -and [bool]$PSBoundParameters['Verbose']) {
+    $script:UiLevel = 2
+}
+if ($Quiet) { $script:UiLevel = 0 }
+
+# Состояние лог-файла текущего запуска
+$script:LogFilePath = $null
+$script:LogEncoding = New-Object System.Text.UTF8Encoding($true)
+
+# Проверка минимального уровня вывода в консоль
+function Test-ConsoleLevel {
+    param([int]$Level)
+
+    return ($script:UiLevel -ge $Level)
+}
+
+# Запись сообщения в лог-файл с отметкой времени
+function Write-LogLine {
+    param([string]$Message = '')
+
+    if (-not $script:LogFilePath) { return }
+
+    $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    try {
+        foreach ($line in ([string]$Message -split "`r?`n")) {
+            [IO.File]::AppendAllText($script:LogFilePath, ("[{0}] {1}{2}" -f $stamp, $line, [Environment]::NewLine), $script:LogEncoding)
+        }
+    } catch {
+        Write-Warning ("Не удалось записать в лог '{0}': {1}" -f $script:LogFilePath, $_.Exception.Message)
+    }
+}
+
+# Инициализация лог-файла по -LogPath или -LogDir
+function Initialize-ConverterLog {
+    param(
+        [string]$LogPath,
+        [string]$LogDir
+    )
+
+    $script:LogFilePath = $null
+    if ($LogPath -and $LogDir) {
+        throw 'Нельзя одновременно указывать -LogPath и -LogDir.'
+    }
+
+    $target = $null
+    if ($LogPath) {
+        $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogPath)
+        if (Test-Path -LiteralPath $target -PathType Container) {
+            throw ("-LogPath указывает на папку: {0}" -f $target)
+        }
+        $parentDir = Split-Path -Parent $target
+        if ($parentDir -and -not (Test-Path -LiteralPath $parentDir)) {
+            New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+        }
+        [IO.File]::WriteAllText($target, '', $script:LogEncoding)
+    } elseif ($LogDir) {
+        $dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogDir)
+        if (Test-Path -LiteralPath $dir -PathType Leaf) {
+            throw ("-LogDir указывает на файл: {0}" -f $dir)
+        }
+        if (-not (Test-Path -LiteralPath $dir)) {
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        }
+        $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+        $target = Join-Path $dir ("Convert-DolbyVisionMp4_{0}_{1}.log" -f $stamp, $PID)
+        [IO.File]::WriteAllText($target, '', $script:LogEncoding)
+    }
+
+    if ($target) { $script:LogFilePath = $target }
+    return $script:LogFilePath
+}
+
+# Форматирование связанных параметров запуска для лога
+function Get-LaunchParametersText {
+    param([System.Collections.IDictionary]$BoundParameters)
+
+    $lines = @()
+    if ($BoundParameters -and $BoundParameters.Count -gt 0) {
+        foreach ($name in @($BoundParameters.Keys | Sort-Object)) {
+            $value = $BoundParameters[$name]
+            if ($value -is [System.Array]) {
+                $formatted = (@($value) | ForEach-Object { [string]$_ }) -join ', '
+            } elseif ($value -is [bool]) {
+                $formatted = if ($value) { 'вкл.' } else { 'выкл.' }
+            } else {
+                $formatted = [string]$value
+            }
+            if ($formatted -eq '') { $formatted = '(пусто)' }
+            $lines += ("  -{0}: {1}" -f $name, $formatted)
+        }
+    } else {
+        $lines += '  (нет параметров)'
+    }
+    return $lines
+}
+
+# Формирование строк с версиями инструментов из результата preflight
+function Get-ToolVersionLines {
+    param($Preflight)
+
+    $lines = @()
+    foreach ($name in @('ffmpeg', 'ffprobe', 'dovi_tool')) {
+        $check = $null
+        if ($Preflight -and $Preflight.Checks) {
+            $check = @($Preflight.Checks | Where-Object { $_.Name -eq $name }) | Select-Object -First 1
+        }
+        if ($check) {
+            $lines += ("  {0}: {1} [{2}]" -f $name, $check.Details, $check.Status)
+        } else {
+            $lines += ("  {0}: не проверено" -f $name)
+        }
+    }
+    return $lines
+}
+
+# Вывод информационной строки в консоль с учётом режима -Quiet/-Verbose
+function Write-ConsoleLine {
+    param(
+        [string]$Text,
+        [string]$Color = '',
+        [int]$MinLevel = 1
+    )
+
+    if (-not (Test-ConsoleLevel $MinLevel)) { return }
+    if ($Color) {
+        Write-Host $Text -ForegroundColor $Color
+    } else {
+        Write-Host $Text
+    }
+}
+
+# Вывод этапа обработки в консоль и лог
+function Write-Stage {
+    param(
+        [int]$Step,
+        [int]$Total,
+        [string]$Name
+    )
+
+    $text = ("  Этап {0}/{1}: {2}" -f $Step, $Total, $Name)
+    Write-LogLine $text.Trim()
+    Write-ConsoleLine -Text $text -Color Cyan -MinLevel 1
 }
 
 # Форматирование команды для сообщений об ошибках и DryRun
@@ -406,21 +573,96 @@ function Show-PreflightResult {
     }
 }
 
-# Запуск внешней команды с выводом в консоль и проверкой кода возврата
+# Вывод строки вывода внешнего инструмента в консоль и лог
+function Write-NativeOutputLine {
+    param([string]$Line)
+
+    Write-LogLine ("  | " + $Line)
+    if (Test-ConsoleLevel 1) {
+        Write-Host $Line
+    }
+}
+
+# Запуск внешней команды с построчным выводом в консоль/лог и проверкой кода возврата
 function Invoke-Native {
     param([string]$Exe, [string[]]$Arguments)
 
-    $old = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
+    $commandText = Format-CommandLine $Exe $Arguments
+    Write-LogLine ("Команда: " + $commandText)
+    if (Test-ConsoleLevel 2) {
+        Write-Host ("    Команда: " + $commandText) -ForegroundColor DarkGray
+    }
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = ConvertTo-ProcessArguments $Arguments
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    $psi.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+
     try {
-        & $Exe @Arguments
-        $code = $LASTEXITCODE
+        try {
+            [void]$proc.Start()
+        } catch {
+            throw ("Не удалось запустить команду: {0}: {1}" -f $commandText, $_.Exception.Message)
+        }
+
+        # Читаем stdout и stderr одновременно, чтобы избежать взаимной блокировки
+        $outTask = $proc.StandardOutput.ReadLineAsync()
+        $errTask = $proc.StandardError.ReadLineAsync()
+
+        while ($null -ne $outTask -or $null -ne $errTask) {
+            $didWork = $false
+
+            if ($null -ne $outTask -and $outTask.IsCompleted) {
+                $line = $null
+                try { $line = $outTask.Result } catch { $line = $null }
+                if ($null -eq $line) {
+                    $outTask = $null
+                } else {
+                    Write-NativeOutputLine -Line $line
+                    $outTask = $proc.StandardOutput.ReadLineAsync()
+                }
+                $didWork = $true
+            }
+
+            if ($null -ne $errTask -and $errTask.IsCompleted) {
+                $errLine = $null
+                try { $errLine = $errTask.Result } catch { $errLine = $null }
+                if ($null -eq $errLine) {
+                    $errTask = $null
+                } else {
+                    Write-NativeOutputLine -Line $errLine
+                    $errTask = $proc.StandardError.ReadLineAsync()
+                }
+                $didWork = $true
+            }
+
+            if (-not $didWork) {
+                if ($proc.HasExited -and $null -eq $outTask -and $null -eq $errTask) { break }
+                Start-Sleep -Milliseconds 25
+            }
+        }
+
+        $proc.WaitForExit()
+        $code = $proc.ExitCode
     } finally {
-        $ErrorActionPreference = $old
+        try { $proc.Dispose() } catch { }
     }
 
     if ($code -ne 0) {
-        throw ("Команда завершилась с кодом {0}: {1}" -f $code, (Format-CommandLine $Exe $Arguments))
+        Write-LogLine ("Команда завершилась с кодом {0}: {1}" -f $code, $commandText)
+        $message = "Команда завершилась с кодом {0}: {1}" -f $code, $commandText
+        if ($script:LogFilePath) {
+            $message += (" Полный вывод в логе: {0}" -f $script:LogFilePath)
+        }
+        throw $message
     }
 }
 
@@ -878,7 +1120,8 @@ function Convert-OneFile {
     }
 
     if ((Test-Path -LiteralPath $outFile) -and -not $Force) {
-        Write-Host "  Пропуск (уже есть): $outFile" -ForegroundColor Yellow
+        Write-LogLine ("Пропуск: файл уже существует — {0}" -f $outFile)
+        Write-ConsoleLine -Text ("  Пропуск (уже есть): $outFile") -Color Yellow -MinLevel 1
         return
     }
 
@@ -909,11 +1152,15 @@ function Convert-OneFile {
         $subtitleText += '; пропущено: ' + $unsupportedSubtitleText
     }
 
-    Write-Host ("  Видео: {0} {1}x{2}, DV: {3}; аудио: {4}; субтитры: {5}" -f `
+    $videoSummary = ("  Видео: {0} {1}x{2}, DV: {3}; аудио: {4}; субтитры: {5}" -f `
         $video.codec_name, $video.width, $video.height, $profText, $audioText, $subtitleText)
+    Write-LogLine $videoSummary
+    Write-ConsoleLine -Text $videoSummary -MinLevel 1
 
     if ($unsupportedSubtitleStreams.Count -gt 0) {
-        Write-Warning ("Субтитры, несовместимые с MP4, пропущены: {0}." -f $unsupportedSubtitleText)
+        $unsupportedMessage = ("Субтитры, несовместимые с MP4, пропущены: {0}." -f $unsupportedSubtitleText)
+        Write-LogLine ("Предупреждение: " + $unsupportedMessage)
+        Write-Warning $unsupportedMessage
     }
 
     # Нужна ли конвертация Profile 7 -> 8.1
@@ -930,7 +1177,9 @@ function Convert-OneFile {
         }
         $willConvert = $true
     } elseif ($Mode -eq 'Remux' -and $dvProfile -eq 7) {
-        Write-Warning 'Profile 7 без конвертации в 8.1, скорее всего, не будет воспроизводиться на LG как Dolby Vision.'
+        $remuxP7Message = 'Profile 7 без конвертации в 8.1, скорее всего, не будет воспроизводиться на LG как Dolby Vision.'
+        Write-LogLine ("Предупреждение: " + $remuxP7Message)
+        Write-Warning $remuxP7Message
     }
 
     if ($willConvert) {
@@ -943,10 +1192,18 @@ function Convert-OneFile {
 
         # Raw HEVC и -framerate дают точные таймстемпы для CFR, но не для VFR
         if (Test-VfrVideo -Video $video) {
-            Write-Warning ("Источник похож на VFR (avg_frame_rate={0}, r_frame_rate={1}): сборка из raw HEVC с -framerate может дать расхождение таймстемпов и рассинхронизацию." -f `
+            $vfrMessage = ("Источник похож на VFR (avg_frame_rate={0}, r_frame_rate={1}): сборка из raw HEVC с -framerate может дать расхождение таймстемпов и рассинхронизацию." -f `
                 $video.avg_frame_rate, $video.r_frame_rate)
+            Write-LogLine ("Предупреждение: " + $vfrMessage)
+            Write-Warning $vfrMessage
         }
     }
+
+    # Нумерация этапов зависит от выбранного сценария обработки
+    $stageTotal = 1
+    if ($willConvert) { $stageTotal += 2 }
+    if (-not $SkipVerify -and -not $DryRun) { $stageTotal += 1 }
+    $stageNum = 0
 
     # Временный каталог и промежуточные HEVC-файлы создаются только для Profile 7
     $tempDirCreated = $null
@@ -965,7 +1222,9 @@ function Convert-OneFile {
             # Осиротевшие каталоги от прерванных запусков
             $removedTemp = Remove-OrphanedTempDirs -Roots @($tmpBase) -Force:$CleanTemp
             if ($removedTemp -gt 0) {
-                Write-Host ("  Удалено осиротевших временных каталогов: {0}" -f $removedTemp) -ForegroundColor Yellow
+                $removedTempText = ("  Удалено осиротевших временных каталогов: {0}" -f $removedTemp)
+                Write-LogLine $removedTempText.Trim()
+                Write-ConsoleLine -Text $removedTempText -Color Yellow -MinLevel 1
             }
 
             # source.hevc и p81.hevc вместе занимают до двух размеров исходника
@@ -981,6 +1240,8 @@ function Convert-OneFile {
             $hevcP81 = Join-Path $tempDirCreated 'p81.hevc'
 
             # 1. Извлекаем HEVC из MKV без перекодирования
+            $stageNum++
+            Write-Stage -Step $stageNum -Total $stageTotal -Name 'Извлечение HEVC'
             $extractArgs = @(
                 '-hide_banner', '-y',
                 '-i', $File.FullName,
@@ -993,12 +1254,16 @@ function Convert-OneFile {
             )
 
             if ($DryRun) {
-                Write-Host ('  ' + (Format-CommandLine $script:Ffmpeg $extractArgs))
+                $extractCommand = Format-CommandLine $script:Ffmpeg $extractArgs
+                Write-LogLine ("DryRun: " + $extractCommand)
+                Write-Host ('  ' + $extractCommand)
             } else {
                 Invoke-Native -Exe $script:Ffmpeg -Arguments $extractArgs
             }
 
             # 2. Profile 7 -> Profile 8.1, EL отбрасываем
+            $stageNum++
+            Write-Stage -Step $stageNum -Total $stageTotal -Name 'dovi_tool: Profile 7 -> Profile 8.1'
             $doviArgs = @(
                 '-m', '2', 'convert', '--discard',
                 '-i', $hevcIn,
@@ -1006,7 +1271,9 @@ function Convert-OneFile {
             )
 
             if ($DryRun) {
-                Write-Host ('  ' + (Format-CommandLine $script:DoviTool $doviArgs))
+                $doviCommand = Format-CommandLine $script:DoviTool $doviArgs
+                Write-LogLine ("DryRun: " + $doviCommand)
+                Write-Host ('  ' + $doviCommand)
             } else {
                 Invoke-Native -Exe $script:DoviTool -Arguments $doviArgs
 
@@ -1018,6 +1285,8 @@ function Convert-OneFile {
         }
 
         # 3. Собираем MP4: видео копируем, аудио и субтитры маппим по отдельности
+        $stageNum++
+        Write-Stage -Step $stageNum -Total $stageTotal -Name 'Сборка MP4'
         $ffArgs = @('-hide_banner', '-y')
 
         if ($willConvert) {
@@ -1055,7 +1324,9 @@ function Convert-OneFile {
                     $ffArgs += @(('-c:a:{0}' -f $audioPos), 'copy')
 
                     if (@('ac3', 'eac3', 'aac', 'mp3') -notcontains $audioStream.codec_name) {
-                        Write-Warning "Аудио ID $($audioStream.index) ($($audioStream.codec_name)) копируется как есть — LG может его не воспроизвести."
+                        $audioWarning = "Аудио ID $($audioStream.index) ($($audioStream.codec_name)) копируется как есть — LG может его не воспроизвести."
+                        Write-LogLine ("Предупреждение: " + $audioWarning)
+                        Write-Warning $audioWarning
                     }
                 } else {
                     $channels = 2
@@ -1168,7 +1439,9 @@ function Convert-OneFile {
         )
 
         if ($DryRun) {
-            Write-Host ('  ' + (Format-CommandLine $script:Ffmpeg $ffArgs))
+            $ffCommand = Format-CommandLine $script:Ffmpeg $ffArgs
+            Write-LogLine ("DryRun: " + $ffCommand)
+            Write-Host ('  ' + $ffCommand)
         } else {
             try {
                 Invoke-Native -Exe $script:Ffmpeg -Arguments $ffArgs
@@ -1185,6 +1458,8 @@ function Convert-OneFile {
 
             # Проверяем результат и удаляем файл при критических несоответствиях
             if (-not $SkipVerify) {
+                $stageNum++
+                Write-Stage -Step $stageNum -Total $stageTotal -Name 'Проверка результата'
                 $verify = $null
                 try {
                     $verify = Test-OutputResult -File $outFile -SourceVideo $video `
@@ -1207,9 +1482,13 @@ function Convert-OneFile {
                     throw ("Проверка выходного файла не пройдена: {0}. Файл удалён: {1}" -f ($verify.Problems -join '; '), $outFile)
                 }
 
-                Write-Host ("  Проверка: OK ({0})" -f $verify.Summary) -ForegroundColor Green
+                $verifyText = ("  Проверка: OK ({0})" -f $verify.Summary)
+                Write-LogLine $verifyText.Trim()
+                Write-ConsoleLine -Text $verifyText -Color Green -MinLevel 1
             } else {
-                Write-Host '  Проверка результата пропущена (-SkipVerify).' -ForegroundColor Yellow
+                $skipVerifyText = '  Проверка результата пропущена (-SkipVerify).'
+                Write-LogLine $skipVerifyText.Trim()
+                Write-ConsoleLine -Text $skipVerifyText -Color Yellow -MinLevel 1
             }
         }
     } finally {
@@ -1218,34 +1497,88 @@ function Convert-OneFile {
             Remove-Item -LiteralPath $tempDirCreated -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+
+    if ($DryRun) {
+        Write-LogLine ("Результат: DryRun для {0}" -f $File.FullName)
+    } else {
+        Write-LogLine ("Результат: успешно — {0}" -f $outFile)
+    }
 }
 
 # --- main ---
 
 if ($isDotSourced) { return }
 
+# Проверка несовместимых режимов вывода
+$verboseRequested = ($PSBoundParameters.ContainsKey('Verbose') -and [bool]$PSBoundParameters['Verbose'])
+if ($Quiet -and $verboseRequested) {
+    Write-Host 'Ошибка: нельзя одновременно использовать -Quiet и -Verbose.' -ForegroundColor Red
+    exit 1
+}
+
+# Инициализация логирования до любых проверок, чтобы ошибки тоже попали в лог
+try {
+    $null = Initialize-ConverterLog -LogPath $LogPath -LogDir $LogDir
+} catch {
+    Write-Host ("Ошибка: {0}" -f $_.Exception.Message) -ForegroundColor Red
+    exit 1
+}
+
+# Заголовок лога с параметрами запуска и окружением
+Write-LogLine '=== LG Dolby Vision Converter ==='
+Write-LogLine ("Запуск: {0}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
+Write-LogLine ("PowerShell: {0}" -f $PSVersionTable.PSVersion.ToString())
+Write-LogLine ("Командная строка: {0}" -f [Environment]::CommandLine)
+Write-LogLine 'Параметры запуска:'
+$launchLines = @(Get-LaunchParametersText -BoundParameters $PSBoundParameters)
+foreach ($line in $launchLines) { Write-LogLine $line }
+
+if (Test-ConsoleLevel 2) {
+    Write-Host 'Параметры запуска:' -ForegroundColor Cyan
+    foreach ($line in $launchLines) { Write-Host $line }
+}
+
 # SelfCheck: диагностика окружения без обработки файлов
 if ($SelfCheck) {
     $preflight = Get-PreflightResult -FfmpegPath $script:Ffmpeg -FfprobePath $script:Ffprobe -DoviToolPath $script:DoviTool
+    Write-LogLine 'Версии инструментов:'
+    foreach ($line in @(Get-ToolVersionLines -Preflight $preflight)) { Write-LogLine $line }
     Show-PreflightResult -Result $preflight
-    if (-not $preflight.Ok) { exit 1 }
+    if (-not $preflight.Ok) {
+        Write-LogLine 'SelfCheck: FAIL'
+        exit 1
+    }
+    Write-LogLine 'SelfCheck: OK'
     exit 0
 }
 
 if (-not $Path -or @($Path).Count -eq 0) {
-    Write-Host 'Ошибка: укажите -Path <файл или папка> или используйте -SelfCheck.' -ForegroundColor Red
+    $noPathMessage = 'Ошибка: укажите -Path <файл или папка> или используйте -SelfCheck.'
+    Write-LogLine $noPathMessage
+    Write-Host $noPathMessage -ForegroundColor Red
     exit 1
 }
 
 # Общий preflight до начала обработки файлов
 $preflight = Get-PreflightResult -FfmpegPath $script:Ffmpeg -FfprobePath $script:Ffprobe -DoviToolPath $script:DoviTool
+$toolLines = @(Get-ToolVersionLines -Preflight $preflight)
+Write-LogLine 'Версии инструментов:'
+foreach ($line in $toolLines) { Write-LogLine $line }
+if (Test-ConsoleLevel 2) {
+    Write-Host 'Версии инструментов:' -ForegroundColor Cyan
+    foreach ($line in $toolLines) { Write-Host $line }
+}
 if (-not $preflight.Ok) {
     Show-PreflightResult -Result $preflight
-    Write-Host 'Ошибка: проверка окружения не пройдена. Исправьте отмеченные компоненты и повторите запуск.' -ForegroundColor Red
+    $preflightFailMessage = 'Ошибка: проверка окружения не пройдена. Исправьте отмеченные компоненты и повторите запуск.'
+    Write-LogLine $preflightFailMessage
+    Write-Host $preflightFailMessage -ForegroundColor Red
     exit 1
 }
 foreach ($preflightWarning in $preflight.Warnings) {
-    Write-Warning ("Проверка окружения: {0} — {1}" -f $preflightWarning.Name, $preflightWarning.Details)
+    $warningText = ("Проверка окружения: {0} — {1}" -f $preflightWarning.Name, $preflightWarning.Details)
+    Write-LogLine ("Предупреждение: " + $warningText)
+    Write-Warning $warningText
 }
 
 # Сбор входных MKV из всех указанных файлов и папок без дублей
@@ -1262,6 +1595,7 @@ foreach ($rawPath in @($Path)) {
             Path  = $rawPath
             Error = $_.Exception.Message
         }
+        Write-LogLine ("ОШИБКА: {0}" -f $_.Exception.Message)
         Write-Host ("ОШИБКА: {0}" -f $_.Exception.Message) -ForegroundColor Red
         continue
     }
@@ -1303,6 +1637,7 @@ foreach ($rawPath in @($Path)) {
 }
 
 if ($entries.Count -eq 0 -and $pathErrors.Count -eq 0) {
+    Write-LogLine 'Файлы для обработки не найдены.'
     Write-Host 'Файлы для обработки не найдены.'
     exit 0
 }
@@ -1313,7 +1648,9 @@ if ($OutDir) { $cleanupRoots += $OutDir }
 if ($cleanupRoots.Count -gt 0) {
     $removedAtStart = Remove-OrphanedTempDirs -Roots $cleanupRoots -Force:$CleanTemp
     if ($removedAtStart -gt 0) {
-        Write-Host ("Удалено осиротевших временных каталогов: {0}." -f $removedAtStart) -ForegroundColor Yellow
+        $cleanupText = ("Удалено осиротевших временных каталогов: {0}." -f $removedAtStart)
+        Write-LogLine $cleanupText
+        Write-ConsoleLine -Text $cleanupText -Color Yellow -MinLevel 1
     }
 }
 
@@ -1325,17 +1662,34 @@ $fail = $pathErrors.Count
 for ($i = 0; $i -lt $entries.Count; $i++) {
     $entry = $entries[$i]
     $file = $entry.File
-    Write-Host ("[{0}/{1}] {2}" -f ($i + 1), $entries.Count, $file.FullName) -ForegroundColor Cyan
+    $fileStart = Get-Date
+    $fileHeader = ("[{0}/{1}] {2}" -f ($i + 1), $entries.Count, $file.FullName)
+    Write-LogLine ''
+    Write-LogLine ("=== Файл $fileHeader ===")
+    Write-ConsoleLine -Text $fileHeader -Color Cyan -MinLevel 1
 
     try {
         Convert-OneFile -File $file -InputRoot $entry.InputRoot
         $ok++
+        $elapsed = ((Get-Date) - $fileStart).TotalSeconds
+        Write-LogLine ("Файл обработан успешно за {0:N1} с." -f $elapsed)
     } catch {
         $fail++
+        $elapsed = ((Get-Date) - $fileStart).TotalSeconds
+        Write-LogLine ("ОШИБКА: {0} (после {1:N1} с)" -f $_.Exception.Message, $elapsed)
         Write-Host ("  ОШИБКА: {0}" -f $_.Exception.Message) -ForegroundColor Red
     }
 }
 
-# Итоговая сводка и код возврата
-Write-Host ("Готово: успешно {0}, ошибок {1}." -f $ok, $fail)
+# Итоговая сводка, путь к логу и код возврата
+$summaryText = ("Готово: успешно {0}, ошибок {1}." -f $ok, $fail)
+Write-LogLine $summaryText
+Write-Host $summaryText
+if ($script:LogFilePath) {
+    $logText = ("Лог: {0}" -f $script:LogFilePath)
+    Write-LogLine $logText
+    if ($fail -gt 0 -or (Test-ConsoleLevel 1)) {
+        Write-Host $logText -ForegroundColor DarkGray
+    }
+}
 if ($fail -gt 0) { exit 1 }
