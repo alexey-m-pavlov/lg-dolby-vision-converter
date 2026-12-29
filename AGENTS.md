@@ -92,7 +92,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMe
 - В репозиторий не коммитятся медиафайлы, логи, временные HEVC и секреты.
 - Комментарии в коде — на русском языке, короткие и по существу: комментируйте назначение основных функций и логических блоков. Описывайте текущую функциональность, а не историю изменений («добавлено», «исправлено», «теперь», «больше не» и т. п.).
 - `.ps1` и `.psm1` сохраняются в UTF-8 with BOM и CRLF (требование Windows PowerShell 5.1 для кириллицы); `.bat` и `.cmd` — в ASCII/CRLF. Правила заданы в `.gitattributes` и `.editorconfig`, проверяются `tests/Test-FileEncodings.ps1`.
-- CI (`.github/workflows/ci.yml`) на `windows-latest` проверяет синтаксис `.ps1` и `.psm1` через PowerShell 5.1 Parser, кодировки файлов и запускает все тесты на `push` и `pull_request`.
+- CI (`.github/workflows/ci.yml`) на `windows-latest` проверяет синтаксис `.ps1` и `.psm1` через PowerShell 5.1 Parser, кодировки файлов и запускает все тесты на `push` и `pull_request`. Workflow имеет явные права `contents: read`, а внешние actions закреплены по полному commit SHA; `.github/dependabot.yml` обновляет их еженедельно.
 
 ## 6. Коммиты и ветки
 

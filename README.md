@@ -321,6 +321,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FileEncodin
 
 Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) запускается на `windows-latest` при каждом `push` и `pull_request` и использует Windows PowerShell 5.1. Он проверяет синтаксис всех `.ps1` и `.psm1` через PowerShell Parser, кодировки и переводы строк файлов, наличие FFmpeg 9.x (при необходимости устанавливает его через Chocolatey) и запускает `tests/Run-AllTests.ps1`. Ошибки синтаксиса, кодировки или тестов блокируют Pull Request; статус последнего запуска отображается бейджем в начале README.
 
+Workflow имеет явные минимальные права (`permissions: contents: read`), а используемые actions закреплены по полному commit SHA. В настройках репозитория разрешён только allowlist actions и требуется закрепление по SHA; файл [`.github/dependabot.yml`](.github/dependabot.yml) еженедельно проверяет обновления `github-actions`.
+
 ## Структура репозитория
 
 ```text
@@ -328,6 +330,7 @@ Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) запускае
 ├── .editorconfig
 ├── .gitattributes
 ├── .github/
+│   ├── dependabot.yml
 │   └── workflows/
 │       └── ci.yml
 ├── AGENTS.md
