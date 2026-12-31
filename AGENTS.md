@@ -22,6 +22,7 @@
 - `.gitattributes`, `.editorconfig` — правила окончаний строк, кодировок и отступов; `LICENSE` — лицензия MIT.
 - `tests/Test-SyntheticMedia.ps1` — интеграционные тесты на синтетических медиафайлах (`ffmpeg lavfi`), создаёт и удаляет временные файлы самостоятельно.
 - `tests/mocks/` — моки `ffprobe`, `dovi_tool` и `ffmpeg` для DV-сценариев.
+- `PSScriptAnalyzerSettings.psd1` — настройки статического анализа для Windows PowerShell 5.1: проверка совместимости синтаксиса, команд и типов, а также прокомментированные исключения стилевых правил.
 - `AGENTS.md` — правила работы в репозитории.
 
 ## 3. Runtime и зависимости
@@ -30,7 +31,8 @@
 - PowerShell 5.1+ (совместимость с Windows PowerShell обязательна).
 - FFmpeg 9.x: нужны `ffmpeg.exe`, `ffprobe.exe`, bitstream-фильтры `dovi_rpu` и (для HDR10 fallback) `dovi_split`.
 - `dovi_tool.exe` — для Dolby Vision Profile 7 (преобразование в Profile 8.1), а также опционально для fallback-определения профиля DV в инспекторе.
-- Внешние библиотеки и пакетные менеджеры не используются.
+- `PSScriptAnalyzer` `1.25.0` — только для статического анализа в CI и локальных проверок; устанавливается из PSGallery.
+- Внешние библиотеки и пакетные менеджеры в runtime не используются.
 
 ## 4. Проверки
 
@@ -40,6 +42,10 @@ powershell.exe -NoProfile -Command "$null = [System.Management.Automation.Langua
 
 # Синтаксис инспектора
 powershell.exe -NoProfile -Command "$null = [System.Management.Automation.Language.Parser]::ParseFile('scripts\Get-DolbyVisionInfo.ps1', [ref]$null, [ref]$null)"
+
+# Статический анализ PSScriptAnalyzer (версия 1.25.0)
+powershell.exe -NoProfile -Command "Invoke-ScriptAnalyzer -Path .\scripts -Recurse -Settings .\PSScriptAnalyzerSettings.psd1"
+powershell.exe -NoProfile -Command "Invoke-ScriptAnalyzer -Path .\tests -Recurse -Settings .\PSScriptAnalyzerSettings.psd1"
 
 # Диагностика окружения без конвертации
 .\scripts\Convert-DolbyVisionMp4.ps1 -SelfCheck
@@ -92,7 +98,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMe
 - В репозиторий не коммитятся медиафайлы, логи, временные HEVC и секреты.
 - Комментарии в коде — на русском языке, короткие и по существу: комментируйте назначение основных функций и логических блоков. Описывайте текущую функциональность, а не историю изменений («добавлено», «исправлено», «теперь», «больше не» и т. п.).
 - `.ps1` и `.psm1` сохраняются в UTF-8 with BOM и CRLF (требование Windows PowerShell 5.1 для кириллицы); `.bat` и `.cmd` — в ASCII/CRLF. Правила заданы в `.gitattributes` и `.editorconfig`, проверяются `tests/Test-FileEncodings.ps1`.
-- CI (`.github/workflows/ci.yml`) на `windows-latest` проверяет синтаксис `.ps1` и `.psm1` через PowerShell 5.1 Parser, кодировки файлов и запускает все тесты на `push` и `pull_request`. Workflow имеет явные права `contents: read`, а внешние actions закреплены по полному commit SHA; `.github/dependabot.yml` обновляет их еженедельно.
+- CI (`.github/workflows/ci.yml`) на `windows-latest` проверяет синтаксис `.ps1` и `.psm1` через PowerShell 5.1 Parser, запускает `PSScriptAnalyzer` зафиксированной версии `1.25.0` с `PSScriptAnalyzerSettings.psd1`, проверяет кодировки файлов и запускает все тесты на `push` и `pull_request`. Workflow имеет явные права `contents: read`, а внешние actions закреплены по полному commit SHA; `.github/dependabot.yml` обновляет их еженедельно.
 
 ## 6. Коммиты и ветки
 
