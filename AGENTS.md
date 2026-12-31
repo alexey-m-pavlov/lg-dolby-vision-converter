@@ -24,6 +24,9 @@
 - `tests/mocks/` — моки `ffprobe`, `dovi_tool` и `ffmpeg` для DV-сценариев.
 - `PSScriptAnalyzerSettings.psd1` — настройки статического анализа для Windows PowerShell 5.1: проверка совместимости синтаксиса, команд и типов, а также прокомментированные исключения стилевых правил.
 - `AGENTS.md` — правила работы в репозитории.
+- `CONTRIBUTING.md` — краткий порядок участия для контрибьюторов со ссылкой на `AGENTS.md` и командами проверок.
+- `SECURITY.md` — правила сообщения об уязвимостях.
+- `.github/ISSUE_TEMPLATE/` — шаблоны Issue (ошибка, предложение) и `config.yml` со ссылками на документацию; `.github/pull_request_template.md` — шаблон Pull Request.
 
 ## 3. Runtime и зависимости
 
