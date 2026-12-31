@@ -284,6 +284,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisi
 
 Работы по GitHub Issue ведутся в отдельной ветке вида `feature/IssueN`, где `N` — номер Issue.
 
+Основная ветка репозитория — `master` (не `main`); на неё ссылаются CI, ruleset и документация. Чтобы локальные настройки Git не расходились с этим соглашением, `init.defaultBranch` должен быть `master`:
+
+```powershell
+git config --global init.defaultBranch master
+git config --local init.defaultBranch master
+```
+
 Ветка `master` защищена repository ruleset: прямой push, force-push и удаление запрещены. Изменения вносятся только через Pull Request с зелёным CI, актуальной веткой и разрешёнными обсуждениями. Разрешён только merge commit (squash и rebase отключены) для сохранения атомарных коммитов; head-ветка PR удаляется автоматически после merge.
 
 Заголовок Issue и Pull Request должен быть на английском языке, а тело (описание) — на русском языке.
