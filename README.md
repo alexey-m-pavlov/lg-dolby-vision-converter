@@ -317,9 +317,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMe
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FileEncodings.ps1
 ```
 
+Статический анализ PowerShell-скриптов выполняется через `PSScriptAnalyzer` с настройками из [`PSScriptAnalyzerSettings.psd1`](PSScriptAnalyzerSettings.psd1): проверяется совместимость с Windows PowerShell 5.1, а часть стилевых правил исключена с комментариями в файле настроек. В CI используется зафиксированная версия `PSScriptAnalyzer` `1.25.0`:
+
+```powershell
+# Установить зафиксированную версию анализатора (один раз)
+powershell.exe -NoProfile -Command "Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Force"
+
+# Проверить скрипты и тесты
+powershell.exe -NoProfile -Command "Invoke-ScriptAnalyzer -Path .\scripts -Recurse -Settings .\PSScriptAnalyzerSettings.psd1"
+powershell.exe -NoProfile -Command "Invoke-ScriptAnalyzer -Path .\tests -Recurse -Settings .\PSScriptAnalyzerSettings.psd1"
+```
+
 ### CI
 
-Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) запускается на `windows-latest` для `push` в `master` и для `pull_request` в `master`, поэтому один и тот же commit в PR не запускает CI дважды. Для PR-запусков настроен `concurrency` с отменой устаревших запусков, а на job установлен `timeout-minutes: 30`. Workflow использует Windows PowerShell 5.1, проверяет синтаксис всех `.ps1` и `.psm1` через PowerShell Parser, кодировки и переводы строк файлов, наличие FFmpeg 9.x и запускает `tests/Run-AllTests.ps1`. Ошибки синтаксиса, кодировки или тестов блокируют Pull Request; статус последнего запуска отображается бейджем в начале README.
+Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) запускается на `windows-latest` для `push` в `master` и для `pull_request` в `master`, поэтому один и тот же commit в PR не запускает CI дважды. Для PR-запусков настроен `concurrency` с отменой устаревших запусков, а на job установлен `timeout-minutes: 30`. Workflow использует Windows PowerShell 5.1, проверяет синтаксис всех `.ps1` и `.psm1` через PowerShell Parser, запускает `PSScriptAnalyzer` с настройками из `PSScriptAnalyzerSettings.psd1`, проверяет кодировки и переводы строк файлов, наличие FFmpeg 9.x и запускает `tests/Run-AllTests.ps1`. Ошибки синтаксиса, статического анализа, кодировки или тестов блокируют Pull Request; статус последнего запуска отображается бейджем в начале README.
+
+Версия `PSScriptAnalyzer` в CI зафиксирована: `1.25.0`. Если в окружении раннера нет нужной версии, workflow устанавливает её из PSGallery. Для обновления версии нужно одновременно изменить `$pinnedPssaVersion` в `.github/workflows/ci.yml` и версию в этом разделе `README.md`, после чего открыть PR и убедиться, что CI прошёл.
 
 Версия FFmpeg в CI зафиксирована: `9.1.0`. Если в окружении раннера нет подходящей версии, workflow устанавливает её через Chocolatey командой с `--version=9.1.0`, а затем проверяет версию. Для обновления FFmpeg нужно одновременно изменить `$pinnedFfmpegVersion` и `$pinnedFfmpegPattern` в `.github/workflows/ci.yml`, а также версию в этом разделе `README.md`, после чего открыть PR и убедиться, что CI прошёл на новой версии.
 
@@ -337,6 +350,7 @@ Workflow имеет явные минимальные права (`permissions: 
 │       └── ci.yml
 ├── AGENTS.md
 ├── LICENSE
+├── PSScriptAnalyzerSettings.psd1
 ├── README.md
 ├── docs/
 │   └── RESEARCH.md

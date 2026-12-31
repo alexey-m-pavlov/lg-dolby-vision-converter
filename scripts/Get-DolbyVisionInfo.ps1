@@ -569,7 +569,11 @@ function Get-CodecTag {
 
 # Сбор полной информации о файле через ffprobe и dovi_tool
 function Get-FileInspection {
-    param([string]$FilePath)
+    param(
+        [string]$FilePath,
+        [bool]$NoDoviTool = $false,
+        [int]$DoviTimeoutSeconds = 10
+    )
 
     $item = Get-Item -LiteralPath $FilePath
     $probe = Get-MediaProbe -File $FilePath -FfprobePath $script:Ffprobe
@@ -584,9 +588,9 @@ function Get-FileInspection {
 
     $fmt = $probe.format
     $containerKind = Get-ContainerKind -FormatName ([string]$fmt.format_name) -File $FilePath
-    $dvInfo = Get-DvInfo -Probe $probe -Video $video -File $FilePath `
+    $dvInfo = Get-DvInfo -Video $video -File $FilePath `
         -FormatName ([string]$fmt.format_name) -ContainerKind $containerKind `
-        -NoDoviTool ([bool]$NoDoviTool) -DoviTimeoutSeconds $DoviTimeoutSeconds `
+        -NoDoviTool $NoDoviTool -DoviTimeoutSeconds $DoviTimeoutSeconds `
         -DoviToolPath $script:DoviTool
 
     # Параметры основного видеопотока
@@ -977,7 +981,8 @@ for ($i = 0; $i -lt $files.Count; $i++) {
     }
 
     try {
-        $info = Get-FileInspection -FilePath $file.FullName
+        $info = Get-FileInspection -FilePath $file.FullName `
+            -NoDoviTool ([bool]$NoDoviTool) -DoviTimeoutSeconds $DoviTimeoutSeconds
         $results += $info
         if (-not $Json) {
             Show-FileInspection -Info $info
@@ -1003,6 +1008,7 @@ if ($Json) {
         [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
     } catch {
         # В некоторых хостах без консоли изменить кодировку нельзя
+        $null = $_
     }
     Write-Output (ConvertTo-Json -InputObject @($results) -Depth 12)
 } else {

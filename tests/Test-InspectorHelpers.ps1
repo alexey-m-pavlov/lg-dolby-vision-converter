@@ -44,7 +44,7 @@ function Assert-Match {
 function New-DvInfoForTest {
     param(
         [bool]$HasDv = $true,
-        $Profile = 8,
+        $DvProfile = 8,
         [string]$ProfileLabel = '8.1',
         [string]$ContainerKind = 'MP4',
         [string]$CodecTag = 'dvh1',
@@ -55,7 +55,7 @@ function New-DvInfoForTest {
 
     return [pscustomobject]@{
         HasDv           = $HasDv
-        Profile         = $Profile
+        Profile         = $DvProfile
         ProfileLabel    = $ProfileLabel
         Level           = 6
         BlPresent       = 1
@@ -107,7 +107,6 @@ Test-Case 'Get-ContainerKind различает MKV, MP4 и MOV' {
 }
 
 Test-Case 'Get-DvInfo читает DOVI config и не запускает fallback для MP4' {
-    $probe = [pscustomobject]@{ format = [pscustomobject]@{ format_name = 'matroska,webm' } }
     $side = [pscustomobject]@{
         side_data_type                = 'DOVI configuration record'
         dv_version_major              = 1
@@ -124,7 +123,7 @@ Test-Case 'Get-DvInfo читает DOVI config и не запускает fallba
         side_data_list = @($side)
     }
 
-    $info = Get-DvInfo -Probe $probe -Video $video -File 'movie.mkv' -FormatName 'matroska,webm' -NoDoviTool $true
+    $info = Get-DvInfo -Video $video -File 'movie.mkv' -FormatName 'matroska,webm' -NoDoviTool $true
     Assert-True $info.HasDv 'DV должен определяться по side_data'
     Assert-Equal 8 $info.Profile 'профиль из side_data'
     Assert-Equal '8.1' $info.ProfileLabel 'подпись профиля'
@@ -137,7 +136,7 @@ Test-Case 'Get-DvInfo читает DOVI config и не запускает fallba
         codec_tag_string = 'dvh1'
         side_data_list   = @()
     }
-    $mp4Info = Get-DvInfo -Probe $probe -Video $mp4Video -File 'movie.mp4' -FormatName 'mov,mp4,m4a,3gp,3g2,mj2'
+    $mp4Info = Get-DvInfo -Video $mp4Video -File 'movie.mp4' -FormatName 'mov,mp4,m4a,3gp,3g2,mj2'
     Assert-True $mp4Info.HasDv 'DV-тег без записи конфигурации считается признаком DV'
     Assert-True ($null -eq $mp4Info.Profile) 'профиль без DOVI config неизвестен'
     Assert-True (-not $mp4Info.HasConfigRecord) 'DOVI config отсутствует'
@@ -148,19 +147,18 @@ Test-Case 'Get-DvInfo читает DOVI config и не запускает fallba
         codec_tag_string = 'hvc1'
         side_data_list   = @()
     }
-    $plainInfo = Get-DvInfo -Probe $probe -Video $plainMp4 -File 'movie.mp4' -FormatName 'mov,mp4,m4a,3gp,3g2,mj2'
+    $plainInfo = Get-DvInfo -Video $plainMp4 -File 'movie.mp4' -FormatName 'mov,mp4,m4a,3gp,3g2,mj2'
     Assert-True (-not $plainInfo.HasDv) 'hvc1 без DOVI config не является DV'
     Assert-Equal 'not_applicable' $plainInfo.FallbackStatus 'fallback для MP4 не запускается и без тега'
 }
 
 Test-Case 'Get-DvInfo уважает -NoDoviTool для MKV' {
-    $probe = [pscustomobject]@{ format = [pscustomobject]@{ format_name = 'matroska,webm' } }
     $video = [pscustomobject]@{
         codec_name       = 'hevc'
         codec_tag_string = '[0][0][0][0]'
         side_data_list   = @()
     }
-    $info = Get-DvInfo -Probe $probe -Video $video -File 'movie.mkv' -FormatName 'matroska,webm' -NoDoviTool $true
+    $info = Get-DvInfo -Video $video -File 'movie.mkv' -FormatName 'matroska,webm' -NoDoviTool $true
     Assert-True (-not $info.HasDv) 'без side_data и fallback DV не найден'
     Assert-Equal 'disabled' $info.FallbackStatus 'fallback отключён флагом'
     Assert-Match $info.Source 'отключён' 'источник указывает на отключённый dovi_tool'
@@ -188,7 +186,7 @@ Test-Case 'Get-LgVideoVerdict: корректный MP4 с DV-тегом и conf
     $verdictDvh1 = Get-LgVideoVerdict (New-DvInfoForTest -ContainerKind 'MP4' -CodecTag 'dvh1')
     Assert-Match $verdictDvh1 '^OK' 'dvh1 + DOVI config должен быть OK'
 
-    $verdictDvhe = Get-LgVideoVerdict (New-DvInfoForTest -Profile 5 -ProfileLabel '5' -ContainerKind 'MP4' -CodecTag 'dvhe')
+    $verdictDvhe = Get-LgVideoVerdict (New-DvInfoForTest -DvProfile 5 -ProfileLabel '5' -ContainerKind 'MP4' -CodecTag 'dvhe')
     Assert-Match $verdictDvhe '^OK' 'dvhe + DOVI config должен быть OK'
 }
 
@@ -199,7 +197,7 @@ Test-Case 'Get-LgVideoVerdict: MP4 с hev1/hvc1 не подходит для LG'
         Assert-Match $verdict 'remux в MP4' 'вердикт должен предлагать remux'
     }
 
-    $verdict5 = Get-LgVideoVerdict (New-DvInfoForTest -Profile 5 -ProfileLabel '5' -ContainerKind 'MP4' -CodecTag 'hev1')
+    $verdict5 = Get-LgVideoVerdict (New-DvInfoForTest -DvProfile 5 -ProfileLabel '5' -ContainerKind 'MP4' -CodecTag 'hev1')
     Assert-Match $verdict5 'Profile 5' 'вердикт должен сохранять профиль'
 }
 
@@ -234,15 +232,15 @@ Test-Case 'Get-LgVideoVerdict: тег DV без config и профиля даё�
 }
 
 Test-Case 'Get-LgVideoVerdict: Profile 7 требует конвертацию и remux' {
-    $verdict = Get-LgVideoVerdict (New-DvInfoForTest -Profile 7 -ProfileLabel '7' -ContainerKind 'MKV' -CodecTag '')
+    $verdict = Get-LgVideoVerdict (New-DvInfoForTest -DvProfile 7 -ProfileLabel '7' -ContainerKind 'MKV' -CodecTag '')
     Assert-Match $verdict '7 → 8\.1' 'конвертация Profile 7'
     Assert-Match $verdict 'remux в MP4' 'remux в MP4'
 }
 
 Test-Case 'Get-LgVideoVerdict: профили вне 5/7/8 явно не поддерживаются LG' {
-    foreach ($profile in @(4, 6, 9)) {
-        $verdict = Get-LgVideoVerdict (New-DvInfoForTest -Profile $profile -ProfileLabel ([string]$profile) -ContainerKind 'MP4' -CodecTag 'dvh1')
-        Assert-Match $verdict ("Profile {0} не поддерживается LG" -f $profile) 'вердикт называет неподдерживаемый профиль'
+    foreach ($unsupportedProfile in @(4, 6, 9)) {
+        $verdict = Get-LgVideoVerdict (New-DvInfoForTest -DvProfile $unsupportedProfile -ProfileLabel ([string]$unsupportedProfile) -ContainerKind 'MP4' -CodecTag 'dvh1')
+        Assert-Match $verdict ("Profile {0} не поддерживается LG" -f $unsupportedProfile) 'вердикт называет неподдерживаемый профиль'
         Assert-Match $verdict 'Profile 5 и 8\.x' 'вердикт перечисляет поддерживаемые профили'
         Assert-Match $verdict 'рекомендуется' 'вердикт содержит рекомендацию'
         Assert-True ($verdict -notmatch '^OK') 'неподдерживаемый профиль не должен получать OK'
@@ -250,10 +248,10 @@ Test-Case 'Get-LgVideoVerdict: профили вне 5/7/8 явно не под�
 }
 
 Test-Case 'Get-LgVideoVerdict: без DV и таймаут fallback' {
-    $noDv = Get-LgVideoVerdict (New-DvInfoForTest -HasDv $false -Profile $null)
+    $noDv = Get-LgVideoVerdict (New-DvInfoForTest -HasDv $false -DvProfile $null)
     Assert-Match $noDv 'без Dolby Vision' 'вердикт для файла без DV'
 
-    $timeout = Get-LgVideoVerdict (New-DvInfoForTest -HasDv $false -Profile $null -CheckIncomplete $true)
+    $timeout = Get-LgVideoVerdict (New-DvInfoForTest -HasDv $false -DvProfile $null -CheckIncomplete $true)
     Assert-Match $timeout 'таймаут' 'вердикт должен отличать таймаут проверки'
     Assert-Match $timeout 'не подтверждён' 'DV не подтверждён при таймауте'
 }

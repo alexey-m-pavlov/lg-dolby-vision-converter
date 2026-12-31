@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Continue'
 
 try {
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-} catch { }
+} catch { $null = $_ }
 
 function ConvertFrom-MockCommandLine {
     param([string]$Line)
@@ -24,7 +24,7 @@ function Get-MockArgs {
         try {
             $line = [IO.File]::ReadAllText($argsFile, [Text.Encoding]::Default)
             return @(ConvertFrom-MockCommandLine ($line.TrimEnd([char[]]@("`r", "`n"))))
-        } catch { }
+        } catch { $null = $_ }
     }
     return @($args)
 }
@@ -35,7 +35,7 @@ $logPath = $env:GR_TEST_FFMPEG_LOG
 if ($logPath) {
     try {
         [IO.File]::AppendAllText($logPath, (($allArgs -join ' ') + "`r`n"), [Text.Encoding]::UTF8)
-    } catch { }
+    } catch { $null = $_ }
 }
 
 $realFfmpeg = $env:GR_TEST_REAL_FFMPEG

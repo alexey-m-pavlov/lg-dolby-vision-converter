@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 
 try {
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-} catch { }
+} catch { $null = $_ }
 
 $psExe = (Get-Process -Id $PID).Path
 $testScripts = @(
