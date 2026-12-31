@@ -1526,6 +1526,7 @@ try {
 
 # Заголовок лога с параметрами запуска и окружением
 Write-LogLine '=== LG Dolby Vision Converter ==='
+Write-LogLine ("Версия скрипта: {0}" -f (Get-ScriptVersion))
 Write-LogLine ("Запуск: {0}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
 Write-LogLine ("PowerShell: {0}" -f $PSVersionTable.PSVersion.ToString())
 Write-LogLine ("Командная строка: {0}" -f [Environment]::CommandLine)
@@ -1541,6 +1542,7 @@ if (Test-ConsoleLevel 2) {
 # SelfCheck: диагностика окружения без обработки файлов
 if ($SelfCheck) {
     $preflight = Get-PreflightResult -FfmpegPath $script:Ffmpeg -FfprobePath $script:Ffprobe -DoviToolPath $script:DoviTool
+    Write-Host ("Версия скрипта: {0}" -f (Get-ScriptVersion))
     Write-LogLine 'Версии инструментов:'
     foreach ($line in @(Get-ToolVersionLines -Preflight $preflight)) { Write-LogLine $line }
     Show-PreflightResult -Result $preflight

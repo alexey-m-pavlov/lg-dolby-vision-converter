@@ -1,5 +1,13 @@
 ﻿# Общие вспомогательные функции скриптов конвертации и инспекции Dolby Vision.
 
+# Версия скриптов проекта (SemVer); синхронизируется с тегом релиза и CHANGELOG.md.
+$script:ScriptVersion = '1.0.0'
+
+# Возвращает версию скриптов проекта
+function Get-ScriptVersion {
+    return $script:ScriptVersion
+}
+
 # Поиск внешнего инструмента рядом со скриптами или в PATH
 function Resolve-Tool {
     param([string]$Name, [switch]$Optional)
