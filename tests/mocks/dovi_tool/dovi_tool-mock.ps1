@@ -89,9 +89,9 @@ if ($allArgs -contains 'extract-rpu' -or $allArgs -contains 'info') {
         exit 0
     }
     if ($mode -eq 'rpu') {
-        $profile = 8
-        if ($env:GR_TEST_DOVI_RPU_PROFILE) { $profile = [int]$env:GR_TEST_DOVI_RPU_PROFILE }
-        Write-Output ("{{ `"dovi_profile`": {0} }}" -f $profile)
+        $rpuProfile = 8
+        if ($env:GR_TEST_DOVI_RPU_PROFILE) { $rpuProfile = [int]$env:GR_TEST_DOVI_RPU_PROFILE }
+        Write-Output ("{{ `"dovi_profile`": {0} }}" -f $rpuProfile)
         exit 0
     }
     exit 0
