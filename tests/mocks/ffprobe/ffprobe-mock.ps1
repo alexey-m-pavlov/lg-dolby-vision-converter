@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Continue'
 
 try {
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-} catch { }
+} catch { $null = $_ }
 
 function ConvertFrom-MockCommandLine {
     param([string]$Line)
@@ -24,7 +24,7 @@ function Get-MockArgs {
         try {
             $line = [IO.File]::ReadAllText($argsFile, [Text.Encoding]::Default)
             return @(ConvertFrom-MockCommandLine ($line.TrimEnd([char[]]@("`r", "`n"))))
-        } catch { }
+        } catch { $null = $_ }
     }
     return @($args)
 }
@@ -70,7 +70,7 @@ $inputFile = [string]$env:GR_TEST_FFPROBE_INPUT_FILE
 $inputProfile = $env:GR_TEST_FFPROBE_INPUT_PROFILE
 $outputProfile = $env:GR_TEST_FFPROBE_OUTPUT_PROFILE
 
-$profile = $null
+$dvProfile = $null
 if ($targetFile -and $inputFile) {
     $targetFull = ''
     $inputFull = ''
@@ -78,15 +78,15 @@ if ($targetFile -and $inputFile) {
     try { $inputFull = [IO.Path]::GetFullPath($inputFile) } catch { $inputFull = $inputFile }
 
     if ($targetFull -ieq $inputFull) {
-        if ($inputProfile) { $profile = [int]$inputProfile }
+        if ($inputProfile) { $dvProfile = [int]$inputProfile }
     } elseif ($outputProfile) {
-        $profile = [int]$outputProfile
+        $dvProfile = [int]$outputProfile
     }
 } elseif ($outputProfile) {
-    $profile = [int]$outputProfile
+    $dvProfile = [int]$outputProfile
 }
 
-if ($null -ne $profile) {
+if ($null -ne $dvProfile) {
     $video = @($probe.streams | Where-Object {
         $_.codec_type -eq 'video' -and -not ($_.disposition -and $_.disposition.attached_pic -eq 1)
     }) | Select-Object -First 1
@@ -96,7 +96,7 @@ if ($null -ne $profile) {
             side_data_type                = 'DOVI configuration record'
             dv_version_major              = 1
             dv_version_minor              = 0
-            dv_profile                    = $profile
+            dv_profile                    = $dvProfile
             dv_level                      = 6
             rpu_present_flag              = 1
             el_present_flag               = 0

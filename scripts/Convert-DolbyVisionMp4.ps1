@@ -653,7 +653,7 @@ function Invoke-Native {
         $proc.WaitForExit()
         $code = $proc.ExitCode
     } finally {
-        try { $proc.Dispose() } catch { }
+        try { $proc.Dispose() } catch { $null = $_ }
     }
 
     if ($code -ne 0) {
@@ -848,7 +848,7 @@ function Assert-LgDvProfileSupported {
 
     if ($null -eq $DvInfo -or -not $DvInfo.HasDv) { return }
 
-    $support = Get-DvProfileSupport -Profile $DvInfo.Profile
+    $support = Get-DvProfileSupport -DvProfile $DvInfo.Profile
     if ($support.Status -eq 'supported' -or $support.Status -eq 'convert') { return }
 
     $supportedText = Get-LgSupportedDvProfilesText
@@ -907,13 +907,13 @@ function Test-OutputResult {
     }
 
     $outTag = [string]$outVideo.codec_tag_string
-    $profile = $null
+    $outProfile = $null
     $doviSide = @($outVideo.side_data_list | Where-Object {
         $_ -and ($_.side_data_type -match 'DOVI' -or ($_.PSObject.Properties.Name -contains 'dv_profile'))
     }) | Select-Object -First 1
 
     if ($doviSide -and $null -ne $doviSide.dv_profile) {
-        $profile = [int]$doviSide.dv_profile
+        $outProfile = [int]$doviSide.dv_profile
     }
 
     # Проверка тега видео и записи DOVI configuration record
@@ -927,16 +927,16 @@ function Test-OutputResult {
         if (-not $doviSide) {
             $problems += 'отсутствует DOVI configuration record'
         } else {
-            if ($null -eq $profile) {
+            if ($null -eq $outProfile) {
                 $problems += 'в DOVI configuration record отсутствует dv_profile'
             }
-            if ($ExpectP7Converted -and $profile -ne 8) {
-                $profileText = if ($null -eq $profile) { 'не определён' } else { [string]$profile }
-                $problems += ("профиль Dolby Vision {0}, ожидался 8" -f $profileText)
-            } elseif (-not $ExpectP7Converted -and $null -ne $profile) {
-                $outSupport = Get-DvProfileSupport -Profile $profile
+            if ($ExpectP7Converted -and $outProfile -ne 8) {
+                $outProfileText = if ($null -eq $outProfile) { 'не определён' } else { [string]$outProfile }
+                $problems += ("профиль Dolby Vision {0}, ожидался 8" -f $outProfileText)
+            } elseif (-not $ExpectP7Converted -and $null -ne $outProfile) {
+                $outSupport = Get-DvProfileSupport -DvProfile $outProfile
                 if ($outSupport.Status -ne 'supported') {
-                    $problems += ("профиль Dolby Vision {0} не поддерживается LG, ожидался 5 или 8.x" -f $profile)
+                    $problems += ("профиль Dolby Vision {0} не поддерживается LG, ожидался 5 или 8.x" -f $outProfile)
                 }
             }
         }
@@ -958,8 +958,8 @@ function Test-OutputResult {
     if ($outTag) { $summaryParts += ("тег {0}" -f $outTag) }
     if ($ExpectDv) {
         if ($doviSide) {
-            $profileText = if ($null -eq $profile) { '?' } else { [string]$profile }
-            $summaryParts += ("DOVI profile {0}" -f $profileText)
+            $outProfileText = if ($null -eq $outProfile) { '?' } else { [string]$outProfile }
+            $summaryParts += ("DOVI profile {0}" -f $outProfileText)
         } else {
             $summaryParts += 'DOVI record отсутствует'
         }
@@ -989,7 +989,7 @@ function Convert-OneFile {
 
     # Определяем профиль Dolby Vision и сразу отсекаем неподдерживаемые LG профили
     $formatName = if ($probe.format) { [string]$probe.format.format_name } else { '' }
-    $dvInfo = Get-DvInfo -Probe $probe -Video $video -File $File.FullName `
+    $dvInfo = Get-DvInfo -Video $video -File $File.FullName `
         -FormatName $formatName -DoviToolPath $script:DoviTool
     Assert-LgDvProfileSupported -DvInfo $dvInfo
     $dvProfile = $dvInfo.Profile

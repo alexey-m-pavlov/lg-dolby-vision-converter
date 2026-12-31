@@ -92,13 +92,13 @@ Test-Case 'Get-PreflightResult отмечает отсутствие обяза�
 }
 
 Test-Case 'Get-DvProfileSupport классифицирует профили Dolby Vision для LG' {
-    Assert-Equal 'supported' (Get-DvProfileSupport -Profile 5).Status 'Profile 5 поддерживается напрямую'
-    Assert-Equal 'supported' (Get-DvProfileSupport -Profile 8).Status 'Profile 8.x поддерживается напрямую'
-    Assert-Equal 'convert' (Get-DvProfileSupport -Profile 7).Status 'Profile 7 требует преобразования'
-    Assert-Equal 'unsupported' (Get-DvProfileSupport -Profile 4).Status 'Profile 4 не поддерживается'
-    Assert-Equal 'unsupported' (Get-DvProfileSupport -Profile 6).Status 'Profile 6 не поддерживается'
-    Assert-Equal 'unsupported' (Get-DvProfileSupport -Profile 9).Status 'Profile 9 не поддерживается'
-    Assert-Equal 'unknown' (Get-DvProfileSupport -Profile $null).Status 'неопределённый профиль'
+    Assert-Equal 'supported' (Get-DvProfileSupport -DvProfile 5).Status 'Profile 5 поддерживается напрямую'
+    Assert-Equal 'supported' (Get-DvProfileSupport -DvProfile 8).Status 'Profile 8.x поддерживается напрямую'
+    Assert-Equal 'convert' (Get-DvProfileSupport -DvProfile 7).Status 'Profile 7 требует преобразования'
+    Assert-Equal 'unsupported' (Get-DvProfileSupport -DvProfile 4).Status 'Profile 4 не поддерживается'
+    Assert-Equal 'unsupported' (Get-DvProfileSupport -DvProfile 6).Status 'Profile 6 не поддерживается'
+    Assert-Equal 'unsupported' (Get-DvProfileSupport -DvProfile 9).Status 'Profile 9 не поддерживается'
+    Assert-Equal 'unknown' (Get-DvProfileSupport -DvProfile $null).Status 'неопределённый профиль'
     Assert-True ((Get-LgSupportedDvProfilesText) -match 'Profile 5 и 8\.x') 'текст поддерживаемых профилей'
 }
 

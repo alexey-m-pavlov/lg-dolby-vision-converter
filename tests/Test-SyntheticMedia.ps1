@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 
 try {
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-} catch { }
+} catch { $null = $_ }
 
 $script:RepoRoot = Split-Path -Parent $PSScriptRoot
 $script:ConverterPath = Join-Path (Join-Path $script:RepoRoot 'scripts') 'Convert-DolbyVisionMp4.ps1'
@@ -111,7 +111,7 @@ function Invoke-ScriptCapture {
             Remove-Item -LiteralPath $mockArgsFile -Force -ErrorAction SilentlyContinue
         }
         if ($null -ne $savedEncoding) {
-            try { [Console]::OutputEncoding = $savedEncoding } catch { }
+            try { [Console]::OutputEncoding = $savedEncoding } catch { $null = $_ }
         }
         foreach ($key in @($savedEnvironment.Keys)) {
             [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key], 'Process')

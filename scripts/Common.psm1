@@ -68,18 +68,18 @@ function Invoke-Capture {
 
         if (-not $finished) {
             $timedOut = $true
-            try { $proc.Kill() } catch { }
-            try { $proc.WaitForExit(5000) | Out-Null } catch { }
+            try { $proc.Kill() } catch { $null = $_ }
+            try { $proc.WaitForExit(5000) | Out-Null } catch { $null = $_ }
         } else {
             $proc.WaitForExit()
         }
 
         try { $text = $stdoutTask.Result } catch { $text = '' }
         if ($stdoutTask -and -not $stdoutTask.IsCompleted) {
-            try { $stdoutTask.Wait(2000) | Out-Null } catch { }
+            try { $stdoutTask.Wait(2000) | Out-Null } catch { $null = $_ }
             try { $text = $stdoutTask.Result } catch { $text = '' }
         }
-        try { $stderrTask.Wait(2000) | Out-Null } catch { }
+        try { $stderrTask.Wait(2000) | Out-Null } catch { $null = $_ }
 
         # Код -2 означает превышение таймаута, -1 — ошибку запуска
         if ($timedOut) {
@@ -92,7 +92,7 @@ function Invoke-Capture {
         $code = -1
     } finally {
         if ($proc) {
-            try { $proc.Dispose() } catch { }
+            try { $proc.Dispose() } catch { $null = $_ }
         }
     }
 
@@ -140,10 +140,10 @@ function Get-DvSideData {
 
 # Подпись профиля Dolby Vision (например, 8.1 для Profile 8 + HDR10)
 function Get-DvProfileLabel {
-    param($Profile, $Compat)
+    param($DvProfile, $Compat)
 
-    if ($null -eq $Profile) { return $null }
-    if ([int]$Profile -eq 8 -and $null -ne $Compat) {
+    if ($null -eq $DvProfile) { return $null }
+    if ([int]$DvProfile -eq 8 -and $null -ne $Compat) {
         switch ([int]$Compat) {
             1 { return '8.1' }
             2 { return '8.2' }
@@ -151,7 +151,7 @@ function Get-DvProfileLabel {
             default { return ('8 (compat {0})' -f $Compat) }
         }
     }
-    return [string]$Profile
+    return [string]$DvProfile
 }
 
 # Поддерживаемые LG профили Dolby Vision: 5 и 8.x, Profile 7 после преобразования в 8.1
@@ -161,13 +161,13 @@ function Get-LgSupportedDvProfilesText {
 
 # Классификация профиля Dolby Vision относительно поддержки LG
 function Get-DvProfileSupport {
-    param($Profile)
+    param($DvProfile)
 
-    if ($null -eq $Profile) {
+    if ($null -eq $DvProfile) {
         return [pscustomobject]@{ Status = 'unknown'; Supported = $false; RequiresConversion = $false }
     }
 
-    switch ([int]$Profile) {
+    switch ([int]$DvProfile) {
         5 { return [pscustomobject]@{ Status = 'supported'; Supported = $true; RequiresConversion = $false } }
         8 { return [pscustomobject]@{ Status = 'supported'; Supported = $true; RequiresConversion = $false } }
         7 { return [pscustomobject]@{ Status = 'convert'; Supported = $true; RequiresConversion = $true } }
@@ -194,9 +194,9 @@ function ConvertFrom-DoviInfoJson {
     $prop = $obj.PSObject.Properties['dovi_profile']
     if (-not $prop -or $null -eq $prop.Value) { return $null }
 
-    $profile = 0
-    if ([int]::TryParse([string]$prop.Value, [ref]$profile) -and $profile -gt 0) {
-        return $profile
+    $dvProfile = 0
+    if ([int]::TryParse([string]$prop.Value, [ref]$dvProfile) -and $dvProfile -gt 0) {
+        return $dvProfile
     }
     return $null
 }
@@ -209,8 +209,8 @@ function Test-DvConfigValid {
 
     $profileProp = $Side.PSObject.Properties['dv_profile']
     if (-not $profileProp -or $null -eq $profileProp.Value) { return $false }
-    $profile = 0
-    if (-not [int]::TryParse([string]$profileProp.Value, [ref]$profile) -or $profile -le 0) { return $false }
+    $dvProfile = 0
+    if (-not [int]::TryParse([string]$profileProp.Value, [ref]$dvProfile) -or $dvProfile -le 0) { return $false }
 
     $verProp = $Side.PSObject.Properties['dv_version_major']
     if ($verProp -and $null -ne $verProp.Value) {
@@ -288,9 +288,9 @@ function Get-DoviRpuProfile {
             return [pscustomobject]@{ Profile = $null; Status = 'timeout' }
         }
 
-        $profile = ConvertFrom-DoviInfoJson $info.Output
-        if ($null -ne $profile) {
-            return [pscustomobject]@{ Profile = $profile; Status = 'found' }
+        $dvProfile = ConvertFrom-DoviInfoJson $info.Output
+        if ($null -ne $dvProfile) {
+            return [pscustomobject]@{ Profile = $dvProfile; Status = 'found' }
         }
         return [pscustomobject]@{ Profile = $null; Status = 'parse_failed' }
     } finally {
@@ -303,7 +303,6 @@ function Get-DoviRpuProfile {
 # Определение Dolby Vision: из side_data/тега или через RPU (dovi_tool с таймаутом)
 function Get-DvInfo {
     param(
-        $Probe,
         $Video,
         [string]$File,
         [string]$FormatName = '',
