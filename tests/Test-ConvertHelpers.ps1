@@ -117,8 +117,13 @@ Test-Case 'Assert-LgDvProfileSupported отклоняет неподдержив
     Assert-LgDvProfileSupported -DvInfo $supported5
     Assert-LgDvProfileSupported -DvInfo $supported8
     Assert-LgDvProfileSupported -DvInfo $convert7
+    Assert-LgDvProfileSupported -DvInfo $convert7 -Mode 'Auto'
+    Assert-LgDvProfileSupported -DvInfo $convert7 -Mode 'P7ToP81'
     Assert-LgDvProfileSupported -DvInfo $noDv
 
+    Assert-Throws -Message 'Profile 7 в режиме Remux' -Pattern 'Remux.*Profile 7.*Auto.*P7ToP81' -Body {
+        Assert-LgDvProfileSupported -DvInfo $convert7 -Mode 'Remux'
+    }
     Assert-Throws -Message 'неподдерживаемый профиль' -Pattern 'Profile 4 не поддерживается LG.*Profile 5 и 8\.x.*Рекомендация' -Body {
         Assert-LgDvProfileSupported -DvInfo $unsupported
     }
