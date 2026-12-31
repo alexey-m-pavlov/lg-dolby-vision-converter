@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Документация проекта
+    url: https://github.com/alexey-m-pavlov/lg-dolby-vision-converter/blob/master/README.md
+    about: Требования, параметры скриптов, поддерживаемые профили и проверка результата.
+  - name: Технические подробности
+    url: https://github.com/alexey-m-pavlov/lg-dolby-vision-converter/blob/master/docs/RESEARCH.md
+    about: Профили Dolby Vision, ограничения LG webOS, FFmpeg и dovi_tool.
+  - name: Правила для контрибьюторов
+    url: https://github.com/alexey-m-pavlov/lg-dolby-vision-converter/blob/master/CONTRIBUTING.md
+    about: Ветки, коммиты, проверки и ссылка на AGENTS.md.

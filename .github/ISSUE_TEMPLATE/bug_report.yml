@@ -1,0 +1,100 @@
+name: Сообщение об ошибке
+description: Скрипт завершился с ошибкой или результат не соответствует ожиданиям
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за сообщение об ошибке. Перед созданием Issue проверьте [README](https://github.com/alexey-m-pavlov/lg-dolby-vision-converter/blob/master/README.md) и [`docs/RESEARCH.md`](https://github.com/alexey-m-pavlov/lg-dolby-vision-converter/blob/master/docs/RESEARCH.md): там описаны требования, поддерживаемые профили и ограничения.
+  - type: input
+    id: windows-version
+    attributes:
+      label: Версия Windows
+      description: Например, Windows 11 23H2 или Windows 10 22H2.
+      placeholder: Windows 11 23H2
+    validations:
+      required: true
+  - type: input
+    id: powershell-version
+    attributes:
+      label: Версия PowerShell
+      description: Вывод `$PSVersionTable.PSVersion`.
+      placeholder: "5.1.22621.2506"
+    validations:
+      required: true
+  - type: input
+    id: ffmpeg-version
+    attributes:
+      label: Версия FFmpeg
+      description: Первая строка вывода `ffmpeg -version` (требуется 9.x).
+      placeholder: ffmpeg version 9.1
+    validations:
+      required: true
+  - type: input
+    id: dovi-tool-version
+    attributes:
+      label: Версия dovi_tool
+      description: Вывод `dovi_tool --version` или «не установлен».
+      placeholder: dovi_tool 2.3.5
+    validations:
+      required: true
+  - type: dropdown
+    id: dv-profile
+    attributes:
+      label: Профиль Dolby Vision
+      description: Укажите профиль исходного файла по выводу `Get-DolbyVisionInfo.ps1` или `ffprobe`.
+      options:
+        - Profile 5
+        - Profile 7
+        - Profile 8.1
+        - Profile 8.4
+        - Другой профиль
+        - Dolby Vision отсутствует
+        - Профиль определить не удалось
+    validations:
+      required: true
+  - type: dropdown
+    id: source-type
+    attributes:
+      label: Тип источника
+      description: Откуда взят исходный файл.
+      options:
+        - UHD Blu-ray remux (MKV)
+        - Web-DL (MKV)
+        - Другой MKV
+        - MP4/MOV
+        - Синтетический тестовый файл
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Команда запуска
+      description: Полная команда или содержимое `DV_EXTRA_ARGS`. Замените личные пути на условные при необходимости.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Фрагмент лога
+      description: Скопируйте значимую часть лога из `-LogDir`/`-LogPath` (команда, вывод инструментов, ошибка). Не прикладывайте медиафайлы и секреты.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Ожидаемое и фактическое поведение
+      description: Что вы ожидали увидеть и что произошло на самом деле.
+    validations:
+      required: true
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Дополнительный контекст
+      description: Ссылки, особенности файла (VFR, аудио/субтитры) и другие подробности.
+    validations:
+      required: false

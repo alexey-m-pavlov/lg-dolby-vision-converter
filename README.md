@@ -282,6 +282,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisi
 
 ## Разработка
 
+Порядок участия и команды проверок кратко собраны в [`CONTRIBUTING.md`](CONTRIBUTING.md); обязательные правила — в [`AGENTS.md`](AGENTS.md). О проблемах безопасности сообщайте по правилам [`SECURITY.md`](SECURITY.md), не через публичный Issue.
+
 Работы по GitHub Issue ведутся в отдельной ветке вида `feature/IssueN`, где `N` — номер Issue.
 
 Основная ветка репозитория — `master` (не `main`); на неё ссылаются CI, ruleset и документация. Чтобы локальные настройки Git не расходились с этим соглашением, `init.defaultBranch` должен быть `master`:
@@ -371,13 +373,20 @@ Workflow имеет явные минимальные права (`permissions: 
 ├── .editorconfig
 ├── .gitattributes
 ├── .github/
+│   ├── ISSUE_TEMPLATE/
+│   │   ├── bug_report.yml
+│   │   ├── config.yml
+│   │   └── feature_request.yml
 │   ├── dependabot.yml
+│   ├── pull_request_template.md
 │   └── workflows/
 │       └── ci.yml
 ├── AGENTS.md
+├── CONTRIBUTING.md
 ├── LICENSE
 ├── PSScriptAnalyzerSettings.psd1
 ├── README.md
+├── SECURITY.md
 ├── docs/
 │   └── RESEARCH.md
 ├── scripts/

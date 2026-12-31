@@ -1,0 +1,38 @@
+name: Предложение улучшения
+description: Идея новой возможности или изменения поведения скриптов
+title: "[Feature] "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Опишите задачу и предлагаемое решение. Сначала проверьте [README](https://github.com/alexey-m-pavlov/lg-dolby-vision-converter/blob/master/README.md) и [`docs/RESEARCH.md`](https://github.com/alexey-m-pavlov/lg-dolby-vision-converter/blob/master/docs/RESEARCH.md): возможно, нужное поведение уже реализовано или ограничение описано там.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Проблема
+      description: С какой трудностью вы столкнулись и почему текущего поведения недостаточно.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение
+      description: Как должно работать новое поведение, какие параметры или сообщения ожидаются.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Альтернативы
+      description: Рассмотренные обходные пути или другие варианты реализации.
+    validations:
+      required: false
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Дополнительный контекст
+      description: Примеры, ссылки на документацию и другие подробности.
+    validations:
+      required: false
