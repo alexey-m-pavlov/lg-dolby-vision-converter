@@ -38,6 +38,19 @@ if ($logPath) {
     } catch { $null = $_ }
 }
 
+if ($env:GR_TEST_FFMPEG_FAIL -eq '1' -and ($allArgs -notcontains '-version') -and ($allArgs -notcontains '--version')) {
+    if ($allArgs.Count -gt 0) {
+        $failOutput = [string]$allArgs[$allArgs.Count - 1]
+        if ($failOutput -and -not $failOutput.StartsWith('-')) {
+            try {
+                [IO.File]::WriteAllText($failOutput, 'partial-mock-output', [Text.Encoding]::ASCII)
+            } catch { $null = $_ }
+        }
+    }
+    [Console]::Error.WriteLine('ffmpeg mock: simulated failure')
+    exit 1
+}
+
 $realFfmpeg = $env:GR_TEST_REAL_FFMPEG
 if (-not $realFfmpeg) {
     [Console]::Error.WriteLine('GR_TEST_REAL_FFMPEG is not set')

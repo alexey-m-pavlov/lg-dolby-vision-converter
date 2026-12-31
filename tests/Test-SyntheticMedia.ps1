@@ -436,7 +436,7 @@ try {
         Assert-OutputSuccess $res 'DryRun multi.mkv'
         Assert-Match $res.Output 'ffmpeg' 'в выводе должна быть команда ffmpeg'
         Assert-Match $res.Output '\-c:v\s+copy' 'в команде должно быть копирование видео'
-        Assert-Match $res.Output 'multi_dv\.mp4' 'в команде должен быть выходной файл'
+        Assert-Match $res.Output 'multi_dv\..*\.tmp\.mp4' 'в команде должен быть временный выходной файл'
         Assert-True (-not (Test-Path -LiteralPath $outDir)) 'DryRun не должен создавать OutDir'
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'multi_dv.mp4'))) 'DryRun не должен создавать MP4'
     }
@@ -684,6 +684,52 @@ try {
         Assert-Match $res.Output 'Проверка выходного файла не пройдена' 'сообщение о провале пост-проверки'
         Assert-Match $res.Output 'профиль Dolby Vision 4 не поддерживается LG' 'пост-проверка называет профиль'
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'multi_dv.mp4'))) 'некорректный MP4 должен удаляться'
+        $leftover = @(Get-ChildItem -LiteralPath $outDir -Force -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like '*.tmp.mp4' })
+        Assert-Equal 0 $leftover.Count 'временный MP4 должен удаляться после провала проверки'
+    }
+
+    Test-Case 'Ошибка ffmpeg не оставляет временных файлов и сохраняет прежний результат с -Force' {
+        $outDir = Join-Path $script:TempRoot 'out_ffmpeg_fail'
+        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+        $existingOut = Join-Path $outDir 'multi_dv.mp4'
+        Set-Content -LiteralPath $existingOut -Value 'sentinel' -Encoding Ascii
+
+        $envMap = @{
+            'GR_TEST_REAL_FFMPEG' = $script:RealFfmpeg
+            'GR_TEST_FFMPEG_FAIL' = '1'
+        }
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir, '-Audio', 'Copy', '-Force'
+        ) -MockDirs @((Join-Path $script:MockRoot 'ffmpeg')) -Environment $envMap
+        Assert-True ($res.ExitCode -ne 0) 'сбой ffmpeg должен давать ошибку'
+        Assert-Equal 'sentinel' ((Get-Content -LiteralPath $existingOut -Raw).Trim()) 'прежний MP4 должен сохраняться при сбое ffmpeg'
+        $leftover = @(Get-ChildItem -LiteralPath $outDir -Force -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like '*.tmp.mp4' })
+        Assert-Equal 0 $leftover.Count 'временный MP4 должен удаляться после сбоя ffmpeg'
+    }
+
+    Test-Case 'Провал пост-проверки с -Force сохраняет прежний результат и не оставляет временных файлов' {
+        $outDir = Join-Path $script:TempRoot 'out_verify_fail_force'
+        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+        $existingOut = Join-Path $outDir 'multi_dv.mp4'
+        Set-Content -LiteralPath $existingOut -Value 'sentinel' -Encoding Ascii
+
+        $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
+        $envMap = @{
+            'GR_TEST_REAL_FFPROBE'          = $script:RealFfprobe
+            'GR_TEST_FFPROBE_INPUT_FILE'    = $inputFull
+            'GR_TEST_FFPROBE_INPUT_PROFILE' = '8'
+            'GR_TEST_FFPROBE_OUTPUT_PROFILE' = '4'
+        }
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir, '-Force'
+        ) -MockDirs @((Join-Path $script:MockRoot 'ffprobe')) -Environment $envMap
+        Assert-True ($res.ExitCode -ne 0) 'некорректный результат должен давать ошибку'
+        Assert-Equal 'sentinel' ((Get-Content -LiteralPath $existingOut -Raw).Trim()) 'прежний MP4 должен сохраняться при провале проверки'
+        $leftover = @(Get-ChildItem -LiteralPath $outDir -Force -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like '*.tmp.mp4' })
+        Assert-Equal 0 $leftover.Count 'временный MP4 должен удаляться после провала проверки'
     }
 
     Test-Case 'DV Profile 7 + -Mode Remux: ошибка до обработки без создания файлов и каталогов' {
