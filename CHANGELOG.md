@@ -1,0 +1,20 @@
+# История изменений
+
+Все заметные изменения проекта фиксируются в этом файле. Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.0.0/), версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
+
+## [Unreleased]
+
+## [1.0.0] - 2026-12-31
+
+Первый версионированный релиз.
+
+### Добавлено
+
+- Конвертер `Convert-DolbyVisionMp4.ps1`: lossless-remux Dolby Vision MKV в MP4 для LG webOS, преобразование Profile 7 в Profile 8.1 через `dovi_tool`, прямой remux Profile 5/8.x, обработка аудио и текстовых субтитров, пост-проверка результата через `ffprobe`.
+- Предварительная проверка окружения и режим `-SelfCheck`, проверка свободного места и очистка временных HEVC-файлов, предупреждение для VFR-источников.
+- Логирование запуска в `-LogDir`/`-LogPath`, режимы вывода `-Quiet`/`-Verbose`, интерактивные BAT-обёртки `Convert-DV.bat` и `Get-DV.bat`.
+- Инспектор `Get-DolbyVisionInfo.ps1` с текстовым и JSON-выводом, оценкой совместимости с LG webOS и опциональным fallback-определением профиля через `dovi_tool`.
+- Общий модуль `Common.psm1`, автотесты на вспомогательные функции и синтетические медиафайлы, моки внешних инструментов.
+- CI для Windows PowerShell 5.1: проверка синтаксиса, `PSScriptAnalyzer`, кодировок и всех тестов.
+- Документация `README.md`, `docs/RESEARCH.md`, `CONTRIBUTING.md`, `SECURITY.md`, шаблоны Issue и Pull Request.
+- Версия скриптов `1.0.0` в логе конвертера, `-SelfCheck` и выводе инспектора, а также автоматическая сборка архива и GitHub Release по тегу `vX.Y.Z`.
