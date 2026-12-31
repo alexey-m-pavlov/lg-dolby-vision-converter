@@ -32,7 +32,7 @@
     Режим обработки:
     Auto     - Profile 7 конвертируется в 8.1, Profile 5/8.x и HDR10 просто remux-ятся;
                профили DV вне 5/7/8 и неопределённый профиль дают ошибку;
-    Remux    - всегда только remux без dovi_tool (неподдерживаемые профили DV — ошибка);
+    Remux    - всегда только remux без dovi_tool; Profile 7 и неподдерживаемые профили DV — ошибка;
     P7ToP81  - принудительная конвертация Profile 7 в Profile 8.1.
 
 .PARAMETER Audio
@@ -842,14 +842,20 @@ function Test-VfrVideo {
     return (([Math]::Abs($avg - $r) / $r) -gt 0.005)
 }
 
-# Проверка, что профиль Dolby Vision поддерживается LG или преобразуется в 8.1
+# Проверка, что профиль Dolby Vision поддерживается LG и допустим в выбранном режиме
 function Assert-LgDvProfileSupported {
-    param($DvInfo)
+    param($DvInfo, [string]$Mode = '')
 
     if ($null -eq $DvInfo -or -not $DvInfo.HasDv) { return }
 
     $support = Get-DvProfileSupport -DvProfile $DvInfo.Profile
-    if ($support.Status -eq 'supported' -or $support.Status -eq 'convert') { return }
+    if ($support.Status -eq 'supported' -or $support.Status -eq 'convert') {
+        # Profile 7 требует преобразования в 8.1, поэтому в режиме Remux отклоняется сразу
+        if ($Mode -eq 'Remux' -and $support.RequiresConversion) {
+            throw 'Режим Remux не поддерживает Dolby Vision Profile 7: без преобразования в Profile 8.1 файл не будет воспроизводиться на LG как Dolby Vision. Используйте -Mode Auto или -Mode P7ToP81.'
+        }
+        return
+    }
 
     $supportedText = Get-LgSupportedDvProfilesText
 
@@ -991,7 +997,7 @@ function Convert-OneFile {
     $formatName = if ($probe.format) { [string]$probe.format.format_name } else { '' }
     $dvInfo = Get-DvInfo -Video $video -File $File.FullName `
         -FormatName $formatName -DoviToolPath $script:DoviTool
-    Assert-LgDvProfileSupported -DvInfo $dvInfo
+    Assert-LgDvProfileSupported -DvInfo $dvInfo -Mode $Mode
     $dvProfile = $dvInfo.Profile
 
     $audioStreams = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' })
@@ -1176,10 +1182,6 @@ function Convert-OneFile {
             throw 'Обнаружен Dolby Vision Profile 7, но рядом со скриптом нет dovi_tool.exe (или его нет в PATH).'
         }
         $willConvert = $true
-    } elseif ($Mode -eq 'Remux' -and $dvProfile -eq 7) {
-        $remuxP7Message = 'Profile 7 без конвертации в 8.1, скорее всего, не будет воспроизводиться на LG как Dolby Vision.'
-        Write-LogLine ("Предупреждение: " + $remuxP7Message)
-        Write-Warning $remuxP7Message
     }
 
     if ($willConvert) {
