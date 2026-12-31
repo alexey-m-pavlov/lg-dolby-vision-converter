@@ -30,36 +30,36 @@ jobs:
           $tag = $env:RELEASE_TAG
 
           if ($tag -notmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
-            throw "Тег '$tag' не соответствует SemVer вида vMAJOR.MINOR.PATCH"
+            throw "Tag '$tag' does not match SemVer vMAJOR.MINOR.PATCH"
           }
           $version = $tag.Substring(1)
-          Write-Host "Версия релиза: $version"
+          Write-Host "Release version: $version"
 
           $commonText = Get-Content -Raw -Encoding UTF8 -LiteralPath 'scripts\Common.psm1'
           $versionMatch = [regex]::Match($commonText, "ScriptVersion\s*=\s*'([^']+)'")
           if (-not $versionMatch.Success) {
-            throw 'В scripts\Common.psm1 не найдена версия ScriptVersion'
+            throw 'ScriptVersion was not found in scripts\Common.psm1'
           }
           $scriptVersion = $versionMatch.Groups[1].Value
           if ($scriptVersion -ne $version) {
-            throw "Версия в scripts\Common.psm1 ($scriptVersion) не совпадает с тегом ($version)"
+            throw "scripts\Common.psm1 version ($scriptVersion) does not match tag ($version)"
           }
 
           $changelog = Get-Content -Raw -Encoding UTF8 -LiteralPath 'CHANGELOG.md'
           $headingPattern = '(?m)^' + [regex]::Escape('## [' + $version + '] - ') + '\d{4}-\d{2}-\d{2}\s*$'
           if ($changelog -notmatch $headingPattern) {
-            throw "В CHANGELOG.md нет раздела для версии $version с датой"
+            throw "CHANGELOG.md has no dated section for version $version"
           }
 
           $sectionPattern = '(?ms)^' + [regex]::Escape('## [' + $version + '] - ') + '\d{4}-\d{2}-\d{2}\s*\r?\n(.*?)(?=^## \[|\z)'
           $section = [regex]::Match($changelog, $sectionPattern)
           if (-not $section.Success -or -not $section.Groups[1].Value.Trim()) {
-            throw "Не удалось извлечь заметки о релизе для версии $version из CHANGELOG.md"
+            throw "Failed to extract release notes for version $version from CHANGELOG.md"
           }
           $notes = $section.Groups[1].Value.Trim() + "`n"
           $notesPath = Join-Path $PWD 'release-notes.md'
           [System.IO.File]::WriteAllText($notesPath, $notes, (New-Object System.Text.UTF8Encoding($false)))
-          Write-Host "Заметки о релизе: $notesPath"
+          Write-Host "Release notes: $notesPath"
 
       - name: Build release archive
         run: |
@@ -78,7 +78,7 @@ jobs:
 
           $zipPath = Join-Path $PWD ("lg-dolby-vision-converter-{0}.zip" -f $tag)
           Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zipPath -Force
-          Write-Host "Архив релиза: $zipPath"
+          Write-Host "Release archive: $zipPath"
           Get-ChildItem -LiteralPath $staging -Recurse -File | ForEach-Object {
             Write-Host ("  {0}" -f $_.FullName.Substring($staging.Length + 1))
           }
@@ -94,5 +94,5 @@ jobs:
           $title = "LG Dolby Vision Converter {0}" -f $env:RELEASE_TAG
           & gh release create $env:RELEASE_TAG $zipPath --title $title --notes-file $notesPath --verify-tag
           if ($LASTEXITCODE -ne 0) {
-            throw "gh release create завершился с кодом $LASTEXITCODE"
+            throw "gh release create failed with exit code $LASTEXITCODE"
           }
