@@ -1211,6 +1211,9 @@ function Convert-OneFile {
 
     # Временный каталог и промежуточные HEVC-файлы создаются только для Profile 7
     $tempDirCreated = $null
+    # Итоговый MP4 пишется во временный файл рядом с результатом и заменяет его только после проверки
+    $tmpOutFile = Join-Path (Split-Path -Parent $outFile) `
+        ($File.BaseName + '_dv.' + [guid]::NewGuid().ToString('N') + '.tmp.mp4')
 
     try {
         $hevcIn  = $null
@@ -1440,7 +1443,7 @@ function Convert-OneFile {
             '-map_chapters', $otherInput,
             '-movflags', '+faststart',
             '-max_muxing_queue_size', '4096',
-            $outFile
+            $tmpOutFile
         )
 
         if ($DryRun) {
@@ -1451,40 +1454,40 @@ function Convert-OneFile {
             try {
                 Invoke-Native -Exe $script:Ffmpeg -Arguments $ffArgs
             } catch {
-                if (Test-Path -LiteralPath $outFile) {
-                    Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+                if (Test-Path -LiteralPath $tmpOutFile) {
+                    Remove-Item -LiteralPath $tmpOutFile -Force -ErrorAction SilentlyContinue
                 }
                 throw
             }
 
-            if (-not (Test-Path -LiteralPath $outFile)) {
+            if (-not (Test-Path -LiteralPath $tmpOutFile)) {
                 throw 'ffmpeg завершился без ошибки, но выходной файл не создан.'
             }
 
-            # Проверяем результат и удаляем файл при критических несоответствиях
+            # Проверяем временный файл и не подменяем итог при критических несоответствиях
             if (-not $SkipVerify) {
                 $stageNum++
                 Write-Stage -Step $stageNum -Total $stageTotal -Name 'Проверка результата'
                 $verify = $null
                 try {
-                    $verify = Test-OutputResult -File $outFile -SourceVideo $video `
+                    $verify = Test-OutputResult -File $tmpOutFile -SourceVideo $video `
                         -ExpectDv $isDv `
                         -ExpectP7Converted $willConvert `
                         -ExpectedVideoTag $outTag `
                         -ExpectedAudioCount $audioStreams.Count `
                         -ExpectedSubtitleCount $subtitleStreams.Count
                 } catch {
-                    if (Test-Path -LiteralPath $outFile) {
-                        Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+                    if (Test-Path -LiteralPath $tmpOutFile) {
+                        Remove-Item -LiteralPath $tmpOutFile -Force -ErrorAction SilentlyContinue
                     }
-                    throw ("Проверка выходного файла не пройдена: {0}. Файл удалён: {1}" -f $_.Exception.Message, $outFile)
+                    throw ("Проверка выходного файла не пройдена: {0}. Временный файл удалён: {1}" -f $_.Exception.Message, $tmpOutFile)
                 }
 
                 if (-not $verify.Ok) {
-                    if (Test-Path -LiteralPath $outFile) {
-                        Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+                    if (Test-Path -LiteralPath $tmpOutFile) {
+                        Remove-Item -LiteralPath $tmpOutFile -Force -ErrorAction SilentlyContinue
                     }
-                    throw ("Проверка выходного файла не пройдена: {0}. Файл удалён: {1}" -f ($verify.Problems -join '; '), $outFile)
+                    throw ("Проверка выходного файла не пройдена: {0}. Временный файл удалён: {1}" -f ($verify.Problems -join '; '), $tmpOutFile)
                 }
 
                 $verifyText = ("  Проверка: OK ({0})" -f $verify.Summary)
@@ -1495,9 +1498,20 @@ function Convert-OneFile {
                 Write-LogLine $skipVerifyText.Trim()
                 Write-ConsoleLine -Text $skipVerifyText -Color Yellow -MinLevel 1
             }
+
+            # Атомарно заменяем итоговый файл проверенным временным на том же томе
+            if (Test-Path -LiteralPath $outFile) {
+                # [NullString]::Value передаёт именно null, иначе PowerShell подставляет пустую строку
+                [System.IO.File]::Replace($tmpOutFile, $outFile, [NullString]::Value)
+            } else {
+                [System.IO.File]::Move($tmpOutFile, $outFile)
+            }
         }
     } finally {
-        # Гарантированная очистка временного каталога
+        # Гарантированная очистка временного выходного файла и временного каталога
+        if (Test-Path -LiteralPath $tmpOutFile) {
+            Remove-Item -LiteralPath $tmpOutFile -Force -ErrorAction SilentlyContinue
+        }
         if ($tempDirCreated -and (Test-Path -LiteralPath $tempDirCreated)) {
             Remove-Item -LiteralPath $tempDirCreated -Recurse -Force -ErrorAction SilentlyContinue
         }
