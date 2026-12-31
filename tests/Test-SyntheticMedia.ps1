@@ -240,6 +240,24 @@ function Assert-OutputSuccess {
     Assert-Equal 0 $Result.ExitCode ("{0}; вывод:`n{1}" -f $Message, $Result.Output)
 }
 
+function Get-DirectorySnapshot {
+    param([string]$Root, [string[]]$Exclude = @())
+
+    # Снимок состава файлов и каталогов без учёта времени доступа
+    $items = @(Get-ChildItem -LiteralPath $Root -Force -Recurse | Sort-Object FullName)
+    $lines = @()
+    foreach ($item in $items) {
+        $rel = $item.FullName.Substring($Root.Length).TrimStart([char[]]@('\', '/'))
+        if ($Exclude -contains $rel) { continue }
+        if ($item.PSIsContainer) {
+            $lines += ('D:{0}' -f $rel)
+        } else {
+            $lines += ('F:{0}:{1}' -f $rel, $item.Length)
+        }
+    }
+    return ($lines -join '|')
+}
+
 function New-MultiAudioFixture {
     param([string]$Path)
 
@@ -419,7 +437,77 @@ try {
         Assert-Match $res.Output 'ffmpeg' 'в выводе должна быть команда ffmpeg'
         Assert-Match $res.Output '\-c:v\s+copy' 'в команде должно быть копирование видео'
         Assert-Match $res.Output 'multi_dv\.mp4' 'в команде должен быть выходной файл'
+        Assert-True (-not (Test-Path -LiteralPath $outDir)) 'DryRun не должен создавать OutDir'
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'multi_dv.mp4'))) 'DryRun не должен создавать MP4'
+    }
+
+    Test-Case '-DryRun не меняет файловую систему, кроме явно запрошенного лога' {
+        $workDir = Join-Path $script:TempRoot 'dryrun_readonly'
+        New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+        $inputCopy = Join-Path $workDir 'input.mkv'
+        Copy-Item -LiteralPath $multiMkv -Destination $inputCopy
+        $orphanDir = Join-Path $workDir '.dovi_tmp_old'
+        New-Item -ItemType Directory -Path $orphanDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $orphanDir 'source.hevc') -Value 'dummy'
+        (Get-Item -LiteralPath $orphanDir).LastWriteTime = (Get-Date).AddHours(-48)
+        (Get-Item -LiteralPath (Join-Path $orphanDir 'source.hevc')).LastWriteTime = (Get-Date).AddHours(-48)
+
+        $before = Get-DirectorySnapshot $workDir
+        $outDir = Join-Path $workDir 'out'
+        $tempDir = Join-Path $workDir 'temp'
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $inputCopy, '-OutDir', $outDir, '-TempDir', $tempDir, '-DryRun'
+        )
+        Assert-OutputSuccess $res 'DryRun без побочных эффектов'
+        Assert-Equal $before (Get-DirectorySnapshot $workDir) 'DryRun не должен менять содержимое рабочей папки'
+        Assert-True (-not (Test-Path -LiteralPath $outDir)) 'DryRun не должен создавать OutDir'
+        Assert-True (-not (Test-Path -LiteralPath $tempDir)) 'DryRun не должен создавать TempDir'
+        Assert-True (Test-Path -LiteralPath $orphanDir) 'DryRun не должен удалять осиротевшие .dovi_tmp_*'
+
+        $logPath = Join-Path $workDir 'dryrun.log'
+        $resLog = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $inputCopy, '-OutDir', $outDir, '-DryRun', '-LogPath', $logPath
+        )
+        Assert-OutputSuccess $resLog 'DryRun с явным логом'
+        Assert-True (Test-Path -LiteralPath $logPath) 'Явно указанный -LogPath должен создавать лог'
+        Assert-Equal $before (Get-DirectorySnapshot $workDir -Exclude @('dryrun.log')) 'DryRun с логом не должен менять остальные файлы'
+    }
+
+    Test-Case '-DryRun для Profile 7 не создаёт каталоги и не удаляет осиротевшие' {
+        $workDir = Join-Path $script:TempRoot 'dryrun_p7_readonly'
+        New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+        $inputCopy = Join-Path $workDir 'input.mkv'
+        Copy-Item -LiteralPath $multiMkv -Destination $inputCopy
+        $orphanDir = Join-Path $workDir '.dovi_tmp_old'
+        New-Item -ItemType Directory -Path $orphanDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $orphanDir 'source.hevc') -Value 'dummy'
+        (Get-Item -LiteralPath $orphanDir).LastWriteTime = (Get-Date).AddHours(-48)
+        (Get-Item -LiteralPath (Join-Path $orphanDir 'source.hevc')).LastWriteTime = (Get-Date).AddHours(-48)
+
+        $inputFull = (Get-Item -LiteralPath $inputCopy).FullName
+        $envMap = @{
+            'GR_TEST_REAL_FFPROBE'           = $script:RealFfprobe
+            'GR_TEST_FFPROBE_INPUT_FILE'     = $inputFull
+            'GR_TEST_FFPROBE_INPUT_PROFILE'  = '7'
+            'GR_TEST_FFPROBE_OUTPUT_PROFILE' = '8'
+        }
+        $mockDirs = @(
+            (Join-Path $script:MockRoot 'ffprobe'),
+            (Join-Path $script:MockRoot 'dovi_tool')
+        )
+
+        $before = Get-DirectorySnapshot $workDir
+        $outDir = Join-Path $workDir 'out'
+        $tempDir = Join-Path $workDir 'temp'
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $inputCopy, '-OutDir', $outDir, '-TempDir', $tempDir, '-DryRun'
+        ) -MockDirs $mockDirs -Environment $envMap
+        Assert-OutputSuccess $res 'DryRun Profile 7'
+        Assert-Match $res.Output 'dovi_tool' 'в выводе должна быть команда dovi_tool'
+        Assert-Equal $before (Get-DirectorySnapshot $workDir) 'DryRun Profile 7 не должен менять рабочую папку'
+        Assert-True (-not (Test-Path -LiteralPath $outDir)) 'DryRun Profile 7 не должен создавать OutDir'
+        Assert-True (-not (Test-Path -LiteralPath $tempDir)) 'DryRun Profile 7 не должен создавать TempDir'
+        Assert-True (Test-Path -LiteralPath $orphanDir) 'DryRun Profile 7 не должен удалять осиротевшие .dovi_tmp_*'
     }
 
     Test-Case '-AudioTracks выбирает указанные аудиодорожки' {
