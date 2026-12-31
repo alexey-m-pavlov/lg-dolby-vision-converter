@@ -598,6 +598,38 @@ try {
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'multi_dv.mp4'))) 'некорректный MP4 должен удаляться'
     }
 
+    Test-Case 'DV Profile 7 + -Mode Remux: ошибка до обработки без создания файлов и каталогов' {
+        $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
+        $envMap = @{
+            'GR_TEST_REAL_FFPROBE'          = $script:RealFfprobe
+            'GR_TEST_FFPROBE_INPUT_FILE'    = $inputFull
+            'GR_TEST_FFPROBE_INPUT_PROFILE' = '7'
+            'GR_TEST_FFPROBE_OUTPUT_PROFILE' = '8'
+        }
+        $variants = @(
+            @{ Name = 'Remux'; ExtraArgs = @() }
+            @{ Name = 'SkipVerify'; ExtraArgs = @('-SkipVerify') }
+            @{ Name = 'DryRun'; ExtraArgs = @('-DryRun') }
+        )
+        foreach ($variant in $variants) {
+            $outDir = Join-Path $script:TempRoot ('out_dv_p7_remux_' + $variant.Name)
+            $tempDir = Join-Path $script:TempRoot ('temp_dv_p7_remux_' + $variant.Name)
+            $convertArgs = @(
+                '-Path', $multiMkv, '-OutDir', $outDir, '-TempDir', $tempDir, '-Mode', 'Remux'
+            ) + @($variant.ExtraArgs)
+            $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments $convertArgs `
+                -MockDirs @((Join-Path $script:MockRoot 'ffprobe')) -Environment $envMap
+            Assert-True ($res.ExitCode -ne 0) ("Profile 7 в режиме Remux ({0}) должен давать ошибку" -f $variant.Name)
+            Assert-Match $res.Output 'Profile 7' ("ошибка должна называть профиль ({0})" -f $variant.Name)
+            Assert-Match $res.Output 'Auto' ("ошибка должна предлагать Auto ({0})" -f $variant.Name)
+            Assert-Match $res.Output 'P7ToP81' ("ошибка должна предлагать P7ToP81 ({0})" -f $variant.Name)
+            Assert-True ($res.Output -notmatch 'Предупреждение: Profile 7') ("не должно быть предупреждения о remux Profile 7 ({0})" -f $variant.Name)
+            Assert-True (-not (Test-Path -LiteralPath $outDir)) ("OutDir не должен создаваться ({0})" -f $variant.Name)
+            Assert-True (-not (Test-Path -LiteralPath $tempDir)) ("TempDir не должен создаваться ({0})" -f $variant.Name)
+            Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'multi_dv.mp4'))) ("выходной MP4 не должен создаваться ({0})" -f $variant.Name)
+        }
+    }
+
     Test-Case 'DV Profile 7: dovi_tool, dovi_rpu bsf и очистка временных файлов' {
         $outDir = Join-Path $script:TempRoot 'out_dv_p7'
         $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
