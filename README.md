@@ -288,6 +288,25 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisi
 
 Заголовок Issue и Pull Request должен быть на английском языке, а тело (описание) — на русском языке.
 
+Для локального клона рекомендуется один раз включить безопасные настройки Git:
+
+```powershell
+# Удалять локальные ссылки на ветки, которых уже нет в remote
+git config --local fetch.prune true
+
+# Разрешать pull только fast-forward (без лишних merge-коммитов)
+git config --local pull.ff only
+
+# Повторно использовать ранее разрешённые конфликты (rerere)
+git config --local rerere.enabled true
+```
+
+- `fetch.prune true` — при `git fetch` автоматически удаляет устаревшие remote-tracking ветки, например head-ветки PR, удалённые после merge, чтобы локальный список веток не разрастался.
+- `pull.ff only` — `git pull` не создаёт merge-коммиты при расхождении веток, а завершается ошибкой; это согласуется с политикой атомарных коммитов и merge commit только через Pull Request. При необходимости обновить ветку используйте `git rebase` или явный merge, а не автоматический merge от `pull`.
+- `rerere.enabled true` — Git запоминает, как был разрешён конфликт, и автоматически применяет то же разрешение при повторении (например, при rebase или переносе ветки), что экономит время и снижает риск ошибок.
+
+Эти настройки локальные (`--local`), не меняют глобальную конфигурацию и не требуют правок существующих настроек Git.
+
 Форматирование, отступы и окончания строк заданы в [`.editorconfig`](.editorconfig) и [`.gitattributes`](.gitattributes): `.ps1` — UTF-8 with BOM/CRLF, `.bat` и `.cmd` — ASCII/CRLF, остальные текстовые файлы — UTF-8/LF.
 
 Все тесты запускаются одной командой (Windows PowerShell 5.1+, FFmpeg 9.x в `PATH`):
