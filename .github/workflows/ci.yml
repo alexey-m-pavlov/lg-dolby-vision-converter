@@ -2,15 +2,24 @@ name: CI
 
 on:
   push:
+    branches:
+      - master
   pull_request:
+    branches:
+      - master
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
     name: PowerShell syntax, file formats and tests
     runs-on: windows-latest
+    timeout-minutes: 30
     defaults:
       run:
         shell: powershell
@@ -45,9 +54,13 @@ jobs:
       - name: Check file encodings and line endings
         run: .\tests\Test-FileEncodings.ps1
 
-      - name: Ensure FFmpeg 9.x is available
+      - name: Ensure pinned FFmpeg 9.x is available
         run: |
           $ErrorActionPreference = 'Stop'
+
+          # Update the pinned version here and in README.md together.
+          $pinnedFfmpegVersion = '9.1.0'
+          $pinnedFfmpegPattern = '^ffmpeg version n?9\.1(?:\.0)?(?:[-\s]|$)'
 
           function Get-FfmpegVersionLine {
             $cmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
@@ -62,15 +75,13 @@ jobs:
             }
           }
 
-          function Get-FfmpegMajor {
-            $line = Get-FfmpegVersionLine
-            if ($line -match 'ffmpeg version n?(\d+)\.') { return [int]$Matches[1] }
-            return 0
+          function Test-PinnedFfmpeg {
+            return ((Get-FfmpegVersionLine) -match $pinnedFfmpegPattern)
           }
 
-          if ((Get-FfmpegMajor) -lt 9) {
-            Write-Host 'FFmpeg 9.x not found, installing via Chocolatey...'
-            choco install ffmpeg -y --no-progress --force
+          if (-not (Test-PinnedFfmpeg)) {
+            Write-Host "FFmpeg $pinnedFfmpegVersion not found, installing pinned version via Chocolatey..."
+            choco install ffmpeg --version=$pinnedFfmpegVersion -y --no-progress --force --allow-downgrade
             $chocoBin = Join-Path $env:ProgramData 'chocolatey\bin'
             $env:Path = "$chocoBin;$env:Path"
             Add-Content -Path $env:GITHUB_PATH -Value $chocoBin
@@ -82,8 +93,8 @@ jobs:
           $ffprobeOutput = @(& $ffprobeCmd.Source -version 2>&1)
           Write-Host ([string]($ffprobeOutput | Select-Object -First 1))
 
-          if ((Get-FfmpegMajor) -lt 9) {
-            throw 'FFmpeg 9.x is required for integration tests'
+          if (-not (Test-PinnedFfmpeg)) {
+            throw "FFmpeg $pinnedFfmpegVersion is required for integration tests"
           }
 
       - name: Run automated tests
