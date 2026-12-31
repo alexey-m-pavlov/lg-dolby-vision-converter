@@ -965,6 +965,12 @@ if ($files.Count -eq 0 -and $pathErrors.Count -eq 0) {
     exit 0
 }
 
+# Версия скрипта в текстовом выводе
+if (-not $Json) {
+    Write-Host ("LG Dolby Vision Inspector, версия {0}" -f (Get-ScriptVersion))
+    Write-Host ''
+}
+
 # Накопление результатов и обработка ошибок по каждому файлу
 $results = @()
 $failCount = $pathErrors.Count
@@ -983,6 +989,7 @@ for ($i = 0; $i -lt $files.Count; $i++) {
     try {
         $info = Get-FileInspection -FilePath $file.FullName `
             -NoDoviTool ([bool]$NoDoviTool) -DoviTimeoutSeconds $DoviTimeoutSeconds
+        $info | Add-Member -NotePropertyName ScriptVersion -NotePropertyValue (Get-ScriptVersion)
         $results += $info
         if (-not $Json) {
             Show-FileInspection -Info $info

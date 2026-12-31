@@ -1,0 +1,98 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag, script version and changelog
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+
+          if ($tag -notmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
+            throw "Тег '$tag' не соответствует SemVer вида vMAJOR.MINOR.PATCH"
+          }
+          $version = $tag.Substring(1)
+          Write-Host "Версия релиза: $version"
+
+          $commonText = Get-Content -Raw -Encoding UTF8 -LiteralPath 'scripts\Common.psm1'
+          $versionMatch = [regex]::Match($commonText, "ScriptVersion\s*=\s*'([^']+)'")
+          if (-not $versionMatch.Success) {
+            throw 'В scripts\Common.psm1 не найдена версия ScriptVersion'
+          }
+          $scriptVersion = $versionMatch.Groups[1].Value
+          if ($scriptVersion -ne $version) {
+            throw "Версия в scripts\Common.psm1 ($scriptVersion) не совпадает с тегом ($version)"
+          }
+
+          $changelog = Get-Content -Raw -Encoding UTF8 -LiteralPath 'CHANGELOG.md'
+          $headingPattern = '(?m)^' + [regex]::Escape('## [' + $version + '] - ') + '\d{4}-\d{2}-\d{2}\s*$'
+          if ($changelog -notmatch $headingPattern) {
+            throw "В CHANGELOG.md нет раздела для версии $version с датой"
+          }
+
+          $sectionPattern = '(?ms)^' + [regex]::Escape('## [' + $version + '] - ') + '\d{4}-\d{2}-\d{2}\s*\r?\n(.*?)(?=^## \[|\z)'
+          $section = [regex]::Match($changelog, $sectionPattern)
+          if (-not $section.Success -or -not $section.Groups[1].Value.Trim()) {
+            throw "Не удалось извлечь заметки о релизе для версии $version из CHANGELOG.md"
+          }
+          $notes = $section.Groups[1].Value.Trim() + "`n"
+          $notesPath = Join-Path $PWD 'release-notes.md'
+          [System.IO.File]::WriteAllText($notesPath, $notes, (New-Object System.Text.UTF8Encoding($false)))
+          Write-Host "Заметки о релизе: $notesPath"
+
+      - name: Build release archive
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $staging = Join-Path $PWD 'release-staging'
+          New-Item -ItemType Directory -Path $staging -Force | Out-Null
+
+          Copy-Item -LiteralPath 'scripts' -Destination $staging -Recurse
+          foreach ($file in @('README.md', 'LICENSE', 'CHANGELOG.md')) {
+            Copy-Item -LiteralPath $file -Destination $staging
+          }
+          if (Test-Path -LiteralPath 'docs') {
+            Copy-Item -LiteralPath 'docs' -Destination $staging -Recurse
+          }
+
+          $zipPath = Join-Path $PWD ("lg-dolby-vision-converter-{0}.zip" -f $tag)
+          Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zipPath -Force
+          Write-Host "Архив релиза: $zipPath"
+          Get-ChildItem -LiteralPath $staging -Recurse -File | ForEach-Object {
+            Write-Host ("  {0}" -f $_.FullName.Substring($staging.Length + 1))
+          }
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zipPath = Join-Path $PWD ("lg-dolby-vision-converter-{0}.zip" -f $env:RELEASE_TAG)
+          $notesPath = Join-Path $PWD 'release-notes.md'
+          $title = "LG Dolby Vision Converter {0}" -f $env:RELEASE_TAG
+          & gh release create $env:RELEASE_TAG $zipPath --title $title --notes-file $notesPath --verify-tag
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release create завершился с кодом $LASTEXITCODE"
+          }

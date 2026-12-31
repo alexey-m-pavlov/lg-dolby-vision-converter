@@ -1,6 +1,7 @@
 # LG Dolby Vision MKV → MP4 Converter
 
 [![CI](https://github.com/alexey-m-pavlov/lg-dolby-vision-converter/actions/workflows/ci.yml/badge.svg)](https://github.com/alexey-m-pavlov/lg-dolby-vision-converter/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/alexey-m-pavlov/lg-dolby-vision-converter)](https://github.com/alexey-m-pavlov/lg-dolby-vision-converter/releases/latest)
 
 Набор скриптов для подготовки Dolby Vision MKV к воспроизведению на телевизорах LG. Встроенный плеер LG webOS воспроизводит Dolby Vision из MP4/MOV, но обычно не поддерживает DV в MKV и не декодирует dual-layer Profile 7 с UHD Blu-ray.
 
@@ -15,6 +16,12 @@
 - после сборки проверяют выходной MP4 через `ffprobe`: видеокодек `hevc`, тег `dvh1`/`dvhe`, наличие `DOVI configuration record`, профиль Dolby Vision (для P7 после `dovi_tool` — 8), количество аудио- и субтитровых дорожек.
 
 Технические подробности и источники: [`docs/RESEARCH.md`](docs/RESEARCH.md).
+
+## Версии и релизы
+
+Стабильные версии публикуются на [странице релизов](https://github.com/alexey-m-pavlov/lg-dolby-vision-converter/releases). Каждый релиз получает тег `vX.Y.Z` по [Semantic Versioning](https://semver.org/lang/ru/) и ZIP-архив `lg-dolby-vision-converter-vX.Y.Z.zip` со скриптами, README, лицензией, историей изменений и документацией. Скачайте архив нужной версии на странице релизов и распакуйте его в отдельную папку.
+
+Текущая версия скриптов — `1.0.0`. Она указывается в логе конвертера, в выводе `-SelfCheck`, в текстовом отчёте и JSON инспектора. История изменений ведётся в [`CHANGELOG.md`](CHANGELOG.md), а порядок подготовки и публикации следующего релиза описан в [`docs/RELEASING.md`](docs/RELEASING.md).
 
 ## Требования
 
@@ -364,6 +371,10 @@ Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) запускае
 
 Версия FFmpeg в CI зафиксирована: `9.1.0`. Если в окружении раннера нет подходящей версии, workflow устанавливает её через Chocolatey командой с `--version=9.1.0`, а затем проверяет версию. Для обновления FFmpeg нужно одновременно изменить `$pinnedFfmpegVersion` и `$pinnedFfmpegPattern` в `.github/workflows/ci.yml`, а также версию в этом разделе `README.md`, после чего открыть PR и убедиться, что CI прошёл на новой версии.
 
+### Релизы
+
+Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) запускается при push тега вида `vX.Y.Z`. Он проверяет, что тег соответствует SemVer, совпадает с `$script:ScriptVersion` в `scripts/Common.psm1` и что в `CHANGELOG.md` есть раздел для этой версии с датой, затем собирает архив `lg-dolby-vision-converter-vX.Y.Z.zip` и публикует GitHub Release с заметками из `CHANGELOG.md`. Workflow имеет право `contents: write`, а `actions/checkout` закреплён по полному commit SHA.
+
 Workflow имеет явные минимальные права (`permissions: contents: read`), а используемые actions закреплены по полному commit SHA. В настройках репозитория разрешён только allowlist actions и требуется закрепление по SHA; файл [`.github/dependabot.yml`](.github/dependabot.yml) еженедельно проверяет обновления `github-actions`.
 
 ## Структура репозитория
@@ -380,14 +391,17 @@ Workflow имеет явные минимальные права (`permissions: 
 │   ├── dependabot.yml
 │   ├── pull_request_template.md
 │   └── workflows/
-│       └── ci.yml
+│       ├── ci.yml
+│       └── release.yml
 ├── AGENTS.md
+├── CHANGELOG.md
 ├── CONTRIBUTING.md
 ├── LICENSE
 ├── PSScriptAnalyzerSettings.psd1
 ├── README.md
 ├── SECURITY.md
 ├── docs/
+│   ├── RELEASING.md
 │   └── RESEARCH.md
 ├── scripts/
 │   ├── Common.psm1

@@ -52,6 +52,10 @@ function Assert-Throws {
     }
 }
 
+Test-Case 'Get-ScriptVersion возвращает версию SemVer' {
+    Assert-True ((Get-ScriptVersion) -match '^\d+\.\d+\.\d+$') 'версия скрипта должна соответствовать SemVer'
+}
+
 Test-Case 'Parse-ToolVersion разбирает версии ffmpeg, ffprobe и dovi_tool' {
     $ffmpeg = Parse-ToolVersion ("ffmpeg version 9.1-full_build-www.gyan.dev Copyright (c) 2000-2026`nbuilt with gcc")
     Assert-True ($null -ne $ffmpeg) 'версия ffmpeg должна разбираться'

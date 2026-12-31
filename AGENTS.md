@@ -9,6 +9,8 @@
 ## 2. Структура
 
 - `README.md` — обзор проекта, требования, быстрый старт и примеры запуска.
+- `CHANGELOG.md` — история заметных изменений и раздел `Unreleased`.
+- `docs/RELEASING.md` — схема версионирования и порядок выпуска релизов.
 - `docs/RESEARCH.md` — технические изыскания: профили Dolby Vision, возможности LG, флаги FFmpeg, `dovi_tool`, аудио, субтитры и ограничения.
 - `scripts/Common.psm1` — общий модуль helper-функций (поиск инструментов, запуск нативных команд, чтение ffprobe, определение Dolby Vision), подключаемый из обоих скриптов.
 - `scripts/Convert-DolbyVisionMp4.ps1` — основной конвертер (PowerShell 5.1+).
@@ -27,6 +29,7 @@
 - `CONTRIBUTING.md` — краткий порядок участия для контрибьюторов со ссылкой на `AGENTS.md` и командами проверок.
 - `SECURITY.md` — правила сообщения об уязвимостях.
 - `.github/ISSUE_TEMPLATE/` — шаблоны Issue (ошибка, предложение) и `config.yml` со ссылками на документацию; `.github/pull_request_template.md` — шаблон Pull Request.
+- `.github/workflows/release.yml` — сборка архива и публикация GitHub Release по тегу `vX.Y.Z`.
 
 ## 3. Runtime и зависимости
 
@@ -102,6 +105,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMe
 - Комментарии в коде — на русском языке, короткие и по существу: комментируйте назначение основных функций и логических блоков. Описывайте текущую функциональность, а не историю изменений («добавлено», «исправлено», «теперь», «больше не» и т. п.).
 - `.ps1` и `.psm1` сохраняются в UTF-8 with BOM и CRLF (требование Windows PowerShell 5.1 для кириллицы); `.bat` и `.cmd` — в ASCII/CRLF. Правила заданы в `.gitattributes` и `.editorconfig`, проверяются `tests/Test-FileEncodings.ps1`.
 - CI (`.github/workflows/ci.yml`) на `windows-latest` проверяет синтаксис `.ps1` и `.psm1` через PowerShell 5.1 Parser, запускает `PSScriptAnalyzer` зафиксированной версии `1.25.0` с `PSScriptAnalyzerSettings.psd1`, проверяет кодировки файлов и запускает все тесты на `push` и `pull_request`. Workflow имеет явные права `contents: read`, а внешние actions закреплены по полному commit SHA; `.github/dependabot.yml` обновляет их еженедельно.
+- Версия скриптов хранится в `$script:ScriptVersion` в `scripts/Common.psm1` и должна совпадать с тегом релиза `vX.Y.Z` (без префикса `v`) и разделом `## [X.Y.Z]` в `CHANGELOG.md`; версии следуют SemVer, заметные изменения фиксируются в `CHANGELOG.md`, релиз публикуется тегом через `.github/workflows/release.yml` по процессу из `docs/RELEASING.md`.
 
 ## 6. Коммиты и ветки
 
@@ -119,6 +123,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMe
 ## 7. Документация
 
 При изменении поведения скриптов обновлять `README.md`, а при изменении технических выводов или ограничений — `docs/RESEARCH.md`. Документы писать на русском языке.
+При изменении пользовательского поведения добавлять запись в раздел `[Unreleased]` файла `CHANGELOG.md`.
 
 ## 8. Вопросы и принятие решений
 
