@@ -50,8 +50,19 @@ function New-DvInfoForTest {
         [string]$CodecTag = 'dvh1',
         [bool]$HasConfigRecord = $true,
         [bool]$ConfigValid = $true,
-        [bool]$CheckIncomplete = $false
+        [bool]$CheckIncomplete = $false,
+        [string]$DetectionStatus = ''
     )
+
+    if (-not $DetectionStatus) {
+        if ($HasDv) {
+            $DetectionStatus = 'found'
+        } elseif ($CheckIncomplete) {
+            $DetectionStatus = 'timeout'
+        } else {
+            $DetectionStatus = 'not_found'
+        }
+    }
 
     return [pscustomobject]@{
         HasDv           = $HasDv
@@ -68,9 +79,12 @@ function New-DvInfoForTest {
         ContainerKind   = $ContainerKind
         Source          = 'test'
         FallbackStatus  = ''
+        DetectionStatus = $DetectionStatus
         CheckIncomplete = $CheckIncomplete
     }
 }
+
+$script:DoviMock = Join-Path (Join-Path (Join-Path $PSScriptRoot 'mocks') 'dovi_tool') 'dovi_tool.cmd'
 
 Test-Case 'ConvertFrom-DoviInfoJson извлекает dovi_profile из JSON-вывода dovi_tool' {
     $text = "Parsing RPU file...`n{`n  `"dovi_profile`": 8,`n  `"header`": { `"rpu_type`": 2 }`n}"
@@ -130,6 +144,8 @@ Test-Case 'Get-DvInfo читает DOVI config и не запускает fallba
     Assert-True $info.HasConfigRecord 'запись конфигурации присутствует'
     Assert-True $info.ConfigValid 'запись конфигурации корректна'
     Assert-Equal 'MKV' $info.ContainerKind 'тип контейнера'
+    Assert-Equal 'found' $info.DetectionStatus 'статус определения из side_data'
+    Assert-True (-not $info.CheckIncomplete) 'проверка по side_data полная'
 
     $mp4Video = [pscustomobject]@{
         codec_name       = 'hevc'
@@ -150,6 +166,8 @@ Test-Case 'Get-DvInfo читает DOVI config и не запускает fallba
     $plainInfo = Get-DvInfo -Video $plainMp4 -File 'movie.mp4' -FormatName 'mov,mp4,m4a,3gp,3g2,mj2'
     Assert-True (-not $plainInfo.HasDv) 'hvc1 без DOVI config не является DV'
     Assert-Equal 'not_applicable' $plainInfo.FallbackStatus 'fallback для MP4 не запускается и без тега'
+    Assert-Equal 'not_found' $plainInfo.DetectionStatus 'MP4 без DV-тега и config — подтверждённое отсутствие DV'
+    Assert-True (-not $plainInfo.CheckIncomplete) 'проверка MP4 без DV полная'
 }
 
 Test-Case 'Get-DvInfo уважает -NoDoviTool для MKV' {
@@ -161,7 +179,81 @@ Test-Case 'Get-DvInfo уважает -NoDoviTool для MKV' {
     $info = Get-DvInfo -Video $video -File 'movie.mkv' -FormatName 'matroska,webm' -NoDoviTool $true
     Assert-True (-not $info.HasDv) 'без side_data и fallback DV не найден'
     Assert-Equal 'disabled' $info.FallbackStatus 'fallback отключён флагом'
+    Assert-Equal 'disabled' $info.DetectionStatus 'статус отключённой проверки'
+    Assert-True $info.CheckIncomplete 'отключённая проверка неполная'
     Assert-Match $info.Source 'отключён' 'источник указывает на отключённый dovi_tool'
+}
+
+Test-Case 'Get-DvInfo различает dovi_tool_missing, parse_failed, no_rpu, error и timeout' {
+    $video = [pscustomobject]@{
+        codec_name       = 'hevc'
+        codec_tag_string = '[0][0][0][0]'
+        side_data_list   = @()
+    }
+
+    $missing = Get-DvInfo -Video $video -File 'movie.mkv' -FormatName 'matroska,webm' `
+        -NoDoviTool $false -DoviToolPath ''
+    Assert-True (-not $missing.HasDv) 'без dovi_tool DV не подтверждён'
+    Assert-Equal 'dovi_tool_missing' $missing.FallbackStatus 'fallback-статус отсутствующего dovi_tool'
+    Assert-Equal 'tool_missing' $missing.DetectionStatus 'статус отсутствующего dovi_tool'
+    Assert-True $missing.CheckIncomplete 'проверка без dovi_tool неполная'
+    Assert-Match $missing.Source 'не найден' 'источник указывает на отсутствующий dovi_tool'
+
+    $oldMode = $env:GR_TEST_DOVI_MODE
+    $oldProfile = $env:GR_TEST_DOVI_RPU_PROFILE
+    $oldArgsFile = $env:GR_TEST_MOCK_ARGS_FILE
+    $argsFile = Join-Path ([IO.Path]::GetTempPath()) ('dovi_mock_args_' + [guid]::NewGuid().ToString('N') + '.txt')
+    try {
+        $env:GR_TEST_MOCK_ARGS_FILE = $argsFile
+        $env:GR_TEST_DOVI_MODE = 'parse_failed'
+        $env:GR_TEST_DOVI_RPU_PROFILE = $null
+        $parseFailed = Get-DvInfo -Video $video -File 'movie.mkv' -FormatName 'matroska,webm' `
+            -DoviToolPath $script:DoviMock -DoviTimeoutSeconds 5
+        Assert-True (-not $parseFailed.HasDv) 'parse_failed не подтверждает DV'
+        Assert-Equal 'parse_failed' $parseFailed.FallbackStatus 'fallback-статус parse_failed'
+        Assert-Equal 'error' $parseFailed.DetectionStatus 'parse_failed — статус ошибки'
+        Assert-True $parseFailed.CheckIncomplete 'parse_failed — неполная проверка'
+
+        $env:GR_TEST_DOVI_MODE = 'error'
+        $toolError = Get-DvInfo -Video $video -File 'movie.mkv' -FormatName 'matroska,webm' `
+            -DoviToolPath $script:DoviMock -DoviTimeoutSeconds 5
+        Assert-Equal 'error' $toolError.FallbackStatus 'fallback-статус ошибки dovi_tool'
+        Assert-Equal 'error' $toolError.DetectionStatus 'статус ошибки dovi_tool'
+        Assert-True $toolError.CheckIncomplete 'ошибка dovi_tool — неполная проверка'
+
+        $env:GR_TEST_DOVI_MODE = $null
+        $noRpu = Get-DvInfo -Video $video -File 'movie.mkv' -FormatName 'matroska,webm' `
+            -DoviToolPath $script:DoviMock -DoviTimeoutSeconds 5
+        Assert-True (-not $noRpu.HasDv) 'no_rpu не подтверждает DV'
+        Assert-Equal 'no_rpu' $noRpu.FallbackStatus 'fallback-статус no_rpu'
+        Assert-Equal 'not_found' $noRpu.DetectionStatus 'no_rpu — подтверждённое отсутствие DV'
+        Assert-True (-not $noRpu.CheckIncomplete) 'no_rpu — полная проверка'
+
+        $env:GR_TEST_DOVI_MODE = 'timeout'
+        $timedOut = Get-DvInfo -Video $video -File 'movie.mkv' -FormatName 'matroska,webm' `
+            -DoviToolPath $script:DoviMock -DoviTimeoutSeconds 1
+        Assert-True (-not $timedOut.HasDv) 'timeout не подтверждает DV'
+        Assert-Equal 'timeout' $timedOut.FallbackStatus 'fallback-статус timeout'
+        Assert-Equal 'timeout' $timedOut.DetectionStatus 'статус timeout'
+        Assert-True $timedOut.CheckIncomplete 'timeout — неполная проверка'
+
+        $env:GR_TEST_DOVI_MODE = 'rpu'
+        $env:GR_TEST_DOVI_RPU_PROFILE = '8'
+        $found = Get-DvInfo -Video $video -File 'movie.mkv' -FormatName 'matroska,webm' `
+            -DoviToolPath $script:DoviMock -DoviTimeoutSeconds 5
+        Assert-True $found.HasDv 'RPU подтверждает DV'
+        Assert-Equal 8 $found.Profile 'профиль из RPU'
+        Assert-True (-not $found.HasConfigRecord) 'DOVI config отсутствует при определении по RPU'
+        Assert-Equal 'found' $found.DetectionStatus 'статус найденного по RPU DV'
+        Assert-True (-not $found.CheckIncomplete) 'проверка по RPU полная'
+    } finally {
+        $env:GR_TEST_DOVI_MODE = $oldMode
+        $env:GR_TEST_DOVI_RPU_PROFILE = $oldProfile
+        $env:GR_TEST_MOCK_ARGS_FILE = $oldArgsFile
+        if (Test-Path -LiteralPath $argsFile) {
+            Remove-Item -LiteralPath $argsFile -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 Test-Case 'Invoke-Capture прерывает долгий процесс по таймауту' {
@@ -247,13 +339,25 @@ Test-Case 'Get-LgVideoVerdict: профили вне 5/7/8 явно не под�
     }
 }
 
-Test-Case 'Get-LgVideoVerdict: без DV и таймаут fallback' {
+Test-Case 'Get-LgVideoVerdict: без DV и неполная проверка fallback' {
     $noDv = Get-LgVideoVerdict (New-DvInfoForTest -HasDv $false -DvProfile $null)
     Assert-Match $noDv 'без Dolby Vision' 'вердикт для файла без DV'
 
     $timeout = Get-LgVideoVerdict (New-DvInfoForTest -HasDv $false -DvProfile $null -CheckIncomplete $true)
     Assert-Match $timeout 'таймаут' 'вердикт должен отличать таймаут проверки'
     Assert-Match $timeout 'не подтверждён' 'DV не подтверждён при таймауте'
+
+    $variants = @(
+        @{ Status = 'disabled'; Pattern = 'отключена' }
+        @{ Status = 'tool_missing'; Pattern = 'dovi_tool не найден' }
+        @{ Status = 'error'; Pattern = 'ошибка проверки' }
+        @{ Status = 'unknown'; Pattern = 'не проверен' }
+    )
+    foreach ($variant in $variants) {
+        $verdict = Get-LgVideoVerdict (New-DvInfoForTest -HasDv $false -DvProfile $null -CheckIncomplete $true -DetectionStatus $variant.Status)
+        Assert-Match $verdict $variant.Pattern ("вердикт для статуса {0}" -f $variant.Status)
+        Assert-True ($verdict -notmatch 'без Dolby Vision') ("неполная проверка ({0}) не должна давать вердикт «без Dolby Vision»" -f $variant.Status)
+    }
 }
 
 Write-Host ("Итого: PASS {0}, FAIL {1}" -f $script:Passed, $script:Failed)

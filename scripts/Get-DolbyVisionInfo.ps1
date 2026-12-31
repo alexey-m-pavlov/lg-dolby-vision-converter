@@ -474,12 +474,36 @@ function Get-LgVideoVerdict {
     $hasConfig = ($DvInfo.PSObject.Properties['HasConfigRecord'] -and [bool]$DvInfo.HasConfigRecord)
     $configValid = ($DvInfo.PSObject.Properties['ConfigValid'] -and [bool]$DvInfo.ConfigValid)
     $incomplete = ($DvInfo.PSObject.Properties['CheckIncomplete'] -and [bool]$DvInfo.CheckIncomplete)
+    $detectionStatus = ''
+    if ($DvInfo.PSObject.Properties['DetectionStatus'] -and $DvInfo.DetectionStatus) {
+        $detectionStatus = [string]$DvInfo.DetectionStatus
+    } elseif ($DvInfo.HasDv) {
+        $detectionStatus = 'found'
+    } elseif ($incomplete) {
+        $detectionStatus = 'timeout'
+    } else {
+        $detectionStatus = 'not_found'
+    }
 
     $supportedText = Get-LgSupportedDvProfilesText
 
     if (-not $DvInfo.HasDv) {
-        if ($incomplete) {
-            return 'Dolby Vision не подтверждён — проверка RPU через dovi_tool прервана по таймауту'
+        switch ($detectionStatus) {
+            'disabled' {
+                return 'Dolby Vision не проверен — проверка RPU через dovi_tool отключена (-NoDoviTool); наличие DV не подтверждено и не исключено'
+            }
+            'tool_missing' {
+                return 'Dolby Vision не проверен — dovi_tool не найден; наличие DV не подтверждено и не исключено'
+            }
+            'timeout' {
+                return 'Dolby Vision не подтверждён — проверка RPU через dovi_tool прервана по таймауту'
+            }
+            'error' {
+                return 'Dolby Vision не определён — ошибка проверки RPU через dovi_tool; наличие DV не подтверждено и не исключено'
+            }
+            'unknown' {
+                return 'Dolby Vision не проверен — наличие DV не подтверждено и не исключено'
+            }
         }
         return 'без Dolby Vision — обычный remux в MP4 (HDR10/SDR)'
     }
@@ -712,7 +736,24 @@ function Get-FileInspection {
             }
         }
     } elseif ($dvInfo.CheckIncomplete) {
-        $warnings += 'проверка RPU через dovi_tool прервана по таймауту — наличие Dolby Vision не подтверждено'
+        $detectionStatus = ''
+        if ($dvInfo.PSObject.Properties['DetectionStatus'] -and $dvInfo.DetectionStatus) {
+            $detectionStatus = [string]$dvInfo.DetectionStatus
+        }
+        switch ($detectionStatus) {
+            'disabled' {
+                $warnings += 'наличие Dolby Vision не проверено: проверка через dovi_tool отключена (-NoDoviTool)'
+            }
+            'tool_missing' {
+                $warnings += 'наличие Dolby Vision не проверено: dovi_tool не найден'
+            }
+            'error' {
+                $warnings += 'наличие Dolby Vision не определено: ошибка dovi_tool'
+            }
+            default {
+                $warnings += 'проверка RPU через dovi_tool прервана по таймауту — наличие Dolby Vision не подтверждено'
+            }
+        }
     }
 
     $incompatibleAudio = @($audioInfos | Where-Object { -not $_.Compatible })
@@ -804,6 +845,12 @@ function Show-FileInspection {
         Write-Host ("    BL compat:    {0}" -f (Get-DvCompatText $dv.BlCompat))
         Write-Host ("    DOVI config:  {0}" -f (Get-DvConfigText $dv))
         Write-Host ("    Источник:     {0}" -f $dv.Source)
+    } elseif ($dv.PSObject.Properties['CheckIncomplete'] -and [bool]$dv.CheckIncomplete) {
+        Write-Host '  Dolby Vision: НЕ ПРОВЕРЕНО'
+        Write-Host ("    Причина:      {0}" -f $dv.Source)
+        if ($dv.PSObject.Properties['DetectionStatus'] -and $dv.DetectionStatus) {
+            Write-Host ("    Статус:       {0}" -f $dv.DetectionStatus)
+        }
     } else {
         Write-Host '  Dolby Vision: НЕТ'
     }
@@ -873,6 +920,7 @@ function Show-Summary {
     $profile5 = 0
     $otherProfile = 0
     $noDv = 0
+    $notChecked = 0
     $errors = 0
     $needP7 = 0
     $badAudio = 0
@@ -886,7 +934,13 @@ function Show-Summary {
         }
 
         if (-not $r.DolbyVision.HasDv -or $null -eq $r.DolbyVision.Profile) {
-            if ($r.DolbyVision.HasDv) { $otherProfile++ } else { $noDv++ }
+            if ($r.DolbyVision.HasDv) {
+                $otherProfile++
+            } elseif ($r.DolbyVision.PSObject.Properties['CheckIncomplete'] -and [bool]$r.DolbyVision.CheckIncomplete) {
+                $notChecked++
+            } else {
+                $noDv++
+            }
         } else {
             switch ([int]$r.DolbyVision.Profile) {
                 7 { $profile7++ }
@@ -903,8 +957,8 @@ function Show-Summary {
 
     # Вывод агрегированной сводки
     Write-Host ("СВОДКА ({0} файл(ов))" -f $Results.Count)
-    Write-Host ("  Profile 7: {0} | Profile 8.x: {1} | Profile 5: {2} | другие: {3} | без Dolby Vision: {4} | ошибок: {5}" -f `
-        $profile7, $profile8, $profile5, $otherProfile, $noDv, $errors)
+    Write-Host ("  Profile 7: {0} | Profile 8.x: {1} | Profile 5: {2} | другие: {3} | без Dolby Vision: {4} | не проверено: {5} | ошибок: {6}" -f `
+        $profile7, $profile8, $profile5, $otherProfile, $noDv, $notChecked, $errors)
     Write-Host ("  Требуют P7 → P8.1: {0}" -f $needP7)
     Write-Host ("  С несовместимым аудио: {0}" -f $badAudio)
     Write-Host ("  С неподдерживаемыми субтитрами: {0}" -f $badSubs)

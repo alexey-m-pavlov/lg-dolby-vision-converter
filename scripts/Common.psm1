@@ -61,6 +61,7 @@ function Invoke-Capture {
     $proc = $null
     $timedOut = $false
     $text = ''
+    $errorText = ''
     $code = -1
     try {
         $proc = [System.Diagnostics.Process]::Start($psi)
@@ -88,6 +89,9 @@ function Invoke-Capture {
             try { $text = $stdoutTask.Result } catch { $text = '' }
         }
         try { $stderrTask.Wait(2000) | Out-Null } catch { $null = $_ }
+        if ($stderrTask -and $stderrTask.IsCompleted) {
+            try { $errorText = $stderrTask.Result } catch { $errorText = '' }
+        }
 
         # Код -2 означает превышение таймаута, -1 — ошибку запуска
         if ($timedOut) {
@@ -97,6 +101,7 @@ function Invoke-Capture {
         }
     } catch {
         $text = ''
+        $errorText = ''
         $code = -1
     } finally {
         if ($proc) {
@@ -104,7 +109,7 @@ function Invoke-Capture {
         }
     }
 
-    return [pscustomobject]@{ ExitCode = $code; Output = $text; TimedOut = $timedOut }
+    return [pscustomobject]@{ ExitCode = $code; Output = $text; ErrorOutput = $errorText; TimedOut = $timedOut }
 }
 
 # Чтение метаданных через ffprobe
@@ -287,7 +292,12 @@ function Get-DoviRpuProfile {
             return [pscustomobject]@{ Profile = $null; Status = 'timeout' }
         }
         if ($extract.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $rpu)) {
-            return [pscustomobject]@{ Profile = $null; Status = 'no_rpu' }
+            # Отсутствие RPU подтверждается сообщением dovi_tool; прочие ошибки неопределённы
+            $extractText = (([string]$extract.Output) + "`n" + ([string]$extract.ErrorOutput)).Trim()
+            if ($extractText -match 'No RPU was found' -or -not $extractText) {
+                return [pscustomobject]@{ Profile = $null; Status = 'no_rpu' }
+            }
+            return [pscustomobject]@{ Profile = $null; Status = 'error' }
         }
 
         # Читаем JSON-описание RPU и извлекаем профиль
@@ -350,6 +360,7 @@ function Get-DvInfo {
             ContainerKind   = $ContainerKind
             Source          = 'side_data (DOVI configuration record)'
             FallbackStatus  = ''
+            DetectionStatus = 'found'
             CheckIncomplete = $false
         }
     }
@@ -371,6 +382,7 @@ function Get-DvInfo {
             ContainerKind   = $ContainerKind
             Source          = ("тег видеопотока '{0}' (DOVI configuration record отсутствует)" -f $tag)
             FallbackStatus  = 'not_applicable'
+            DetectionStatus = 'found'
             CheckIncomplete = $false
         }
     }
@@ -407,6 +419,7 @@ function Get-DvInfo {
                 ContainerKind   = $ContainerKind
                 Source          = 'dovi_tool (RPU, JSON)'
                 FallbackStatus  = 'found'
+                DetectionStatus = 'found'
                 CheckIncomplete = $false
             }
         } else {
@@ -414,10 +427,28 @@ function Get-DvInfo {
         }
     }
 
+    # Явный статус определения DV: подтверждённое отсутствие и неполная проверка различаются
+    $detectionStatus = 'unknown'
+    if ($fallbackStatus -eq 'not_applicable' -or $fallbackStatus -eq 'no_rpu') {
+        $detectionStatus = 'not_found'
+    } elseif ($fallbackStatus -eq 'disabled') {
+        $detectionStatus = 'disabled'
+    } elseif ($fallbackStatus -eq 'dovi_tool_missing') {
+        $detectionStatus = 'tool_missing'
+    } elseif ($fallbackStatus -eq 'timeout') {
+        $detectionStatus = 'timeout'
+    } elseif ($fallbackStatus -eq 'parse_failed' -or $fallbackStatus -eq 'error') {
+        $detectionStatus = 'error'
+    }
+    $checkIncomplete = ($detectionStatus -ne 'found' -and $detectionStatus -ne 'not_found')
+
     # Формирование результата без подтверждённого Dolby Vision
     $source = '—'
     if ($fallbackStatus -eq 'timeout') { $source = 'dovi_tool (таймаут)' }
     elseif ($fallbackStatus -eq 'disabled') { $source = '— (dovi_tool отключён)' }
+    elseif ($fallbackStatus -eq 'dovi_tool_missing') { $source = '— (dovi_tool не найден)' }
+    elseif ($fallbackStatus -eq 'parse_failed' -or $fallbackStatus -eq 'error') { $source = 'dovi_tool (ошибка определения)' }
+    elseif ($fallbackStatus -eq 'no_rpu') { $source = 'dovi_tool (RPU не найден)' }
 
     return [pscustomobject]@{
         HasDv           = $false
@@ -434,6 +465,7 @@ function Get-DvInfo {
         ContainerKind   = $ContainerKind
         Source          = $source
         FallbackStatus  = $fallbackStatus
+        DetectionStatus = $detectionStatus
         CheckIncomplete = $checkIncomplete
     }
 }

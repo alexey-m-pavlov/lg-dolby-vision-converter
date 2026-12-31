@@ -404,7 +404,11 @@ try {
         Assert-Equal 1 $parsed.Count 'число записей JSON'
         $info = $parsed[0]
         Assert-True (-not [bool]$info.DolbyVision.HasDv) 'DV не должен обнаруживаться'
-        Assert-Match ([string]$info.LgVerdict) 'без Dolby Vision' 'вердикт для файла без DV'
+        Assert-Equal 'disabled' ([string]$info.DolbyVision.DetectionStatus) 'статус проверки при -NoDoviTool'
+        Assert-True ([bool]$info.DolbyVision.CheckIncomplete) 'проверка с -NoDoviTool неполная'
+        Assert-Match ([string]$info.LgVerdict) 'не проверен' 'вердикт при отключённой проверке'
+        Assert-True ([string]$info.LgVerdict -notmatch 'без Dolby Vision') 'вердикт не должен утверждать отсутствие DV'
+        Assert-Match ((@($info.Warnings) -join '; ')) 'не проверено' 'предупреждение о неполной проверке'
         Assert-Equal 'hevc' ([string]$info.Video.Codec) 'видеокодек в JSON'
         $infoAudios = @($info.Audios)
         Assert-Equal 3 $infoAudios.Count 'число аудио в JSON'
@@ -646,6 +650,66 @@ try {
         Assert-Equal 'dvh1' $video.codec_tag_string 'тег DV в MP4'
         $p8AudioCount = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' }).Count
         Assert-Equal 3 $p8AudioCount 'аудиодорожки результата Profile 8'
+    }
+
+    Test-Case 'DV только по RPU без DOVI config: remux добавляет dovi_rpu и DOVI configuration record' {
+        $outDir = Join-Path $script:TempRoot 'out_dv_rpu_only'
+        $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
+        $ffmpegLog = Join-Path $script:TempRoot 'ffmpeg_rpu.log'
+        $envMap = @{
+            'GR_TEST_REAL_FFPROBE'           = $script:RealFfprobe
+            'GR_TEST_REAL_FFMPEG'            = $script:RealFfmpeg
+            'GR_TEST_FFPROBE_INPUT_FILE'     = $inputFull
+            'GR_TEST_FFPROBE_OUTPUT_PROFILE' = '8'
+            'GR_TEST_DOVI_MODE'              = 'rpu'
+            'GR_TEST_DOVI_RPU_PROFILE'       = '8'
+            'GR_TEST_FFMPEG_LOG'             = $ffmpegLog
+        }
+        $mockDirs = @(
+            (Join-Path $script:MockRoot 'ffprobe'),
+            (Join-Path $script:MockRoot 'dovi_tool'),
+            (Join-Path $script:MockRoot 'ffmpeg')
+        )
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir
+        ) -MockDirs $mockDirs -Environment $envMap
+        Assert-OutputSuccess $res 'remux DV, найденного только по RPU'
+        Assert-Match $res.Output 'Проверка: OK.*DOVI profile 8' 'пост-проверка видит DOVI configuration record'
+        Assert-Match $res.Output 'DV: Profile 8' 'сводка содержит профиль из RPU'
+
+        $outFile = Join-Path $outDir 'multi_dv.mp4'
+        Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 для RPU-only DV не создан'
+        $probe = Get-RealProbe -File $outFile
+        $video = @($probe.streams | Where-Object { $_.codec_type -eq 'video' })[0]
+        Assert-Equal 'dvh1' $video.codec_tag_string 'тег DV в MP4 для RPU-only DV'
+
+        Assert-True (Test-Path -LiteralPath $ffmpegLog) 'ffmpeg не вызывался'
+        $ffmpegText = Get-Content -LiteralPath $ffmpegLog -Raw
+        Assert-Match $ffmpegText 'dovi_rpu=compression=none' 'BSF dovi_rpu для DV без контейнерной записи'
+        Assert-Match $ffmpegText '\-strict unofficial' 'флаг -strict unofficial для RPU-only DV'
+        Assert-Match $ffmpegText '\-tag:v dvh1' 'тег dvh1 для RPU-only DV'
+    }
+
+    Test-Case 'Неполное определение DV: предупреждение и обработка как обычный HEVC без ложного «нет DV»' {
+        $outDir = Join-Path $script:TempRoot 'out_dv_parse_failed'
+        $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
+        $envMap = @{
+            'GR_TEST_REAL_FFPROBE'       = $script:RealFfprobe
+            'GR_TEST_FFPROBE_INPUT_FILE' = $inputFull
+            'GR_TEST_DOVI_MODE'          = 'parse_failed'
+        }
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir
+        ) -MockDirs @((Join-Path $script:MockRoot 'ffprobe'), (Join-Path $script:MockRoot 'dovi_tool')) -Environment $envMap
+        Assert-OutputSuccess $res 'обработка при ошибке определения DV'
+        Assert-Match $res.Output 'Наличие Dolby Vision не определено' 'предупреждение о неполной проверке'
+        Assert-Match $res.Output 'DV: не проверено \(error\)' 'сводка не утверждает отсутствие DV'
+
+        $outFile = Join-Path $outDir 'multi_dv.mp4'
+        Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 при неполной проверке не создан'
+        $probe = Get-RealProbe -File $outFile
+        $video = @($probe.streams | Where-Object { $_.codec_type -eq 'video' })[0]
+        Assert-Equal 'hvc1' $video.codec_tag_string 'тег hvc1 при обработке как обычный HEVC'
     }
 
     Test-Case 'DV Profile вне 5/7/8: Auto завершается ошибкой без создания MP4' {
