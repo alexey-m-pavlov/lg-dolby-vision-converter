@@ -42,6 +42,13 @@
 
 ## 4. Проверки
 
+В среде WSL проверки запускаются через хостовый `powershell.exe`; Linux-сборка FFmpeg не используется. Перед запуском добавьте в `PATH` папку с хостовыми `ffmpeg.exe`/`ffprobe.exe` версии 9.x (например, `%LOCALAPPDATA%\Microsoft\WinGet\Links`), чтобы интеграционные тесты видели нужный FFmpeg:
+
+```bash
+export PATH="/mnt/c/Users/<user>/AppData/Local/Microsoft/WinGet/Links:$PATH"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./tests/Run-AllTests.ps1
+```
+
 ```powershell
 # Синтаксис PowerShell-скрипта
 powershell.exe -NoProfile -Command "$null = [System.Management.Automation.Language.Parser]::ParseFile('scripts\Convert-DolbyVisionMp4.ps1', [ref]$null, [ref]$null)"
