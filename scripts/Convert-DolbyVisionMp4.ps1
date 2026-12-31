@@ -1002,6 +1002,28 @@ function Convert-OneFile {
     Assert-LgDvProfileSupported -DvInfo $dvInfo -Mode $Mode
     $dvProfile = $dvInfo.Profile
 
+    # Неполная проверка DV не позволяет считать файл гарантированно не-DV
+    $dvDetectionStatus = 'not_found'
+    if ($dvInfo.PSObject.Properties['DetectionStatus'] -and $dvInfo.DetectionStatus) {
+        $dvDetectionStatus = [string]$dvInfo.DetectionStatus
+    } elseif ($dvInfo.PSObject.Properties['CheckIncomplete'] -and [bool]$dvInfo.CheckIncomplete) {
+        $dvDetectionStatus = 'unknown'
+    } elseif ($dvInfo.HasDv) {
+        $dvDetectionStatus = 'found'
+    }
+    $dvCheckIncomplete = ($dvInfo.PSObject.Properties['CheckIncomplete'] -and [bool]$dvInfo.CheckIncomplete)
+    if (-not $dvInfo.HasDv -and $dvCheckIncomplete) {
+        $dvCheckMessage = switch ($dvDetectionStatus) {
+            'disabled' { 'Наличие Dolby Vision не проверено: проверка через dovi_tool отключена; файл обрабатывается как обычный HEVC.' }
+            'tool_missing' { 'Наличие Dolby Vision не проверено: dovi_tool не найден; файл обрабатывается как обычный HEVC.' }
+            'timeout' { 'Наличие Dolby Vision не проверено: проверка RPU через dovi_tool прервана по таймауту; файл обрабатывается как обычный HEVC.' }
+            'error' { 'Наличие Dolby Vision не определено: ошибка dovi_tool; файл обрабатывается как обычный HEVC.' }
+            default { 'Наличие Dolby Vision не проверено; файл обрабатывается как обычный HEVC.' }
+        }
+        Write-LogLine ("Предупреждение: " + $dvCheckMessage)
+        Write-Warning $dvCheckMessage
+    }
+
     $audioStreams = @($probe.streams | Where-Object { $_.codec_type -eq 'audio' })
 
     # Отбор аудиодорожек по ID (по умолчанию все)
@@ -1134,12 +1156,18 @@ function Convert-OneFile {
     }
 
     # Сводка по выбранным дорожкам
-    $profText = if ($null -eq $dvProfile) {
-        'нет/не определён'
-    } elseif ($dvInfo.ProfileLabel) {
-        "Profile $($dvInfo.ProfileLabel)"
+    $profText = if ($dvInfo.HasDv) {
+        if ($null -eq $dvProfile) {
+            'не определён'
+        } elseif ($dvInfo.ProfileLabel) {
+            "Profile $($dvInfo.ProfileLabel)"
+        } else {
+            "Profile $dvProfile"
+        }
+    } elseif ($dvCheckIncomplete) {
+        "не проверено ($dvDetectionStatus)"
     } else {
-        "Profile $dvProfile"
+        'нет'
     }
     $audioText = if ($audioStreams.Count -gt 0) {
         ($audioStreams | ForEach-Object {
@@ -1433,8 +1461,8 @@ function Convert-OneFile {
             $ffArgs += @('-strict', 'unofficial')
         }
 
-        if ($willConvert) {
-            # Генерирует DOVI configuration record для raw HEVC
+        if ($willConvert -or ($isDv -and -not $dvInfo.HasConfigRecord)) {
+            # Генерирует DOVI configuration record для raw HEVC и DV без контейнерной записи
             $ffArgs += @('-bsf:v', 'dovi_rpu=compression=none')
         }
 
