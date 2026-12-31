@@ -319,7 +319,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FileEncodin
 
 ### CI
 
-Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) запускается на `windows-latest` при каждом `push` и `pull_request` и использует Windows PowerShell 5.1. Он проверяет синтаксис всех `.ps1` и `.psm1` через PowerShell Parser, кодировки и переводы строк файлов, наличие FFmpeg 9.x (при необходимости устанавливает его через Chocolatey) и запускает `tests/Run-AllTests.ps1`. Ошибки синтаксиса, кодировки или тестов блокируют Pull Request; статус последнего запуска отображается бейджем в начале README.
+Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) запускается на `windows-latest` для `push` в `master` и для `pull_request` в `master`, поэтому один и тот же commit в PR не запускает CI дважды. Для PR-запусков настроен `concurrency` с отменой устаревших запусков, а на job установлен `timeout-minutes: 30`. Workflow использует Windows PowerShell 5.1, проверяет синтаксис всех `.ps1` и `.psm1` через PowerShell Parser, кодировки и переводы строк файлов, наличие FFmpeg 9.x и запускает `tests/Run-AllTests.ps1`. Ошибки синтаксиса, кодировки или тестов блокируют Pull Request; статус последнего запуска отображается бейджем в начале README.
+
+Версия FFmpeg в CI зафиксирована: `9.1.0`. Если в окружении раннера нет подходящей версии, workflow устанавливает её через Chocolatey командой с `--version=9.1.0`, а затем проверяет версию. Для обновления FFmpeg нужно одновременно изменить `$pinnedFfmpegVersion` и `$pinnedFfmpegPattern` в `.github/workflows/ci.yml`, а также версию в этом разделе `README.md`, после чего открыть PR и убедиться, что CI прошёл на новой версии.
 
 Workflow имеет явные минимальные права (`permissions: contents: read`), а используемые actions закреплены по полному commit SHA. В настройках репозитория разрешён только allowlist actions и требуется закрепление по SHA; файл [`.github/dependabot.yml`](.github/dependabot.yml) еженедельно проверяет обновления `github-actions`.
 
