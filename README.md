@@ -27,7 +27,7 @@
 
 - Windows 10/11, Windows PowerShell 5.1+.
 - **FFmpeg 9.x** (`ffmpeg.exe` и `ffprobe.exe` в `PATH`) — нужны bitstream-фильтры `dovi_rpu` и `dovi_split`, а также энкодеры `eac3`, `ac3`, `aac`.
-- **`dovi_tool.exe`** — только для файлов с Dolby Vision Profile 7. Скачать Windows-сборку можно из [GitHub Releases](https://github.com/quietvoid/dovi_tool/releases). Положите `dovi_tool.exe` рядом со скриптом или добавьте в `PATH`.
+- **`dovi_tool.exe`** — нужен для преобразования Dolby Vision Profile 7 в Profile 8.1, а также для проверки наличия RPU в HEVC MKV без `DOVI configuration record`. Скачать Windows-сборку можно из [GitHub Releases](https://github.com/quietvoid/dovi_tool/releases). Положите `dovi_tool.exe` рядом со скриптом или добавьте в `PATH`. Если `dovi_tool` недоступен или проверка завершилась ошибкой/таймаутом, наличие Dolby Vision не считается подтверждённо отсутствующим: инспектор показывает неполную проверку, а конвертер выводит предупреждение.
 - Свободное место на диске для временного HEVC при конвертации Profile 7 (около двух размеров исходного файла: `source.hevc` + `p81.hevc`). Перед извлечением скрипт проверяет свободное место и при нехватке завершает обработку файла с ошибкой, указывая требуемый и доступный объём.
 
 ## Быстрый старт
@@ -183,7 +183,8 @@ dovi_tool          OK     2.3.5 (C:\Tools\dovi_tool.exe)
 
 - **Profile 5 / 8.1 / 8.4** — прямой remux в MP4: быстро, качество 1:1.
 - **Profile 7** — извлечение HEVC, `dovi_tool -m 2 convert --discard` (EL отбрасывается, RPU переписывается в Profile 8.1), сборка MP4 с `-bsf:v dovi_rpu=compression=none` и `-strict unofficial`.
-- **Без Dolby Vision** — обычный remux HEVC в MP4 с тегом `hvc1`.
+- **Без Dolby Vision** — обычный remux HEVC в MP4 с тегом `hvc1` (только при подтверждённом отсутствии DV; при неполной проверке выводится предупреждение, а в сводке указывается «не проверено»).
+- **Dolby Vision только по RPU без `DOVI configuration record`** — remux в MP4 добавляет `-bsf:v dovi_rpu=compression=none`, чтобы сформировать корректную запись конфигурации Dolby Vision.
 
 ### Remux
 
@@ -249,6 +250,8 @@ ffprobe -v error -show_streams -of json "movie_dv.mp4"
 - главы, вложения, количество видеопотоков и сводку по нескольким файлам.
 
 Fallback-определение профиля через `dovi_tool` выполняется только для HEVC в MKV и отсутствующей записи `DOVI configuration record`; каждый вызов ограничен таймаутом (`-DoviTimeoutSeconds`, по умолчанию 10 секунд), а `-NoDoviTool` полностью отключает запуск `dovi_tool`. Для MP4/MOV fallback не запускается: проверяются тег и `DOVI configuration record` из `ffprobe`.
+
+В JSON и внутреннем результате инспекции есть явный статус определения DV `DetectionStatus`: `found` (найден), `not_found` (подтверждённо отсутствует), `disabled` (проверка отключена `-NoDoviTool`), `tool_missing` (нет `dovi_tool`), `error` (ошибка `dovi_tool` или разбора), `timeout` (таймаут) и `unknown`. Для статусов `disabled`, `tool_missing`, `error`, `timeout` и `unknown` выставляется `CheckIncomplete = true`, вердикт инспектора не утверждает «без Dolby Vision», а в предупреждениях указывается, что проверка неполная. При `-NoDoviTool` инспектор по-прежнему показывает метаданные из `ffprobe`, но не делает вывод об отсутствии DV.
 
 ```powershell
 # Один файл
