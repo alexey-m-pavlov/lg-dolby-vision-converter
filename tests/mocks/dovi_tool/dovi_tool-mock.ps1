@@ -58,8 +58,43 @@ if ($allArgs -contains 'convert') {
     exit 0
 }
 
-if ($allArgs -contains 'extract-rpu') {
-    exit 1
+$mode = [string]$env:GR_TEST_DOVI_MODE
+
+if ($allArgs -contains 'extract-rpu' -or $allArgs -contains 'info') {
+    if ($mode -eq 'timeout') {
+        Start-Sleep -Seconds 5
+        exit 0
+    }
+
+    if ($allArgs -contains 'extract-rpu') {
+        if ($mode -eq 'error') {
+            [Console]::Error.WriteLine('dovi_tool mock: simulated extract error')
+            exit 2
+        }
+        if ($mode -eq 'parse_failed' -or $mode -eq 'rpu') {
+            $rpuPath = ''
+            for ($i = 0; $i -lt $allArgs.Count - 1; $i++) {
+                if ($allArgs[$i] -eq '-o') { $rpuPath = [string]$allArgs[$i + 1] }
+            }
+            if (-not $rpuPath) { exit 2 }
+            [IO.File]::WriteAllText($rpuPath, 'mock-rpu', [Text.Encoding]::ASCII)
+            exit 0
+        }
+        [Console]::Error.WriteLine('No RPU was found in input file')
+        exit 1
+    }
+
+    if ($mode -eq 'parse_failed') {
+        Write-Output 'not a json output'
+        exit 0
+    }
+    if ($mode -eq 'rpu') {
+        $profile = 8
+        if ($env:GR_TEST_DOVI_RPU_PROFILE) { $profile = [int]$env:GR_TEST_DOVI_RPU_PROFILE }
+        Write-Output ("{{ `"dovi_profile`": {0} }}" -f $profile)
+        exit 0
+    }
+    exit 0
 }
 
 exit 0
