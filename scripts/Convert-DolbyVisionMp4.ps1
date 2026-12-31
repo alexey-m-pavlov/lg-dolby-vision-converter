@@ -65,7 +65,9 @@
     Перезаписывать существующие выходные файлы.
 
 .PARAMETER DryRun
-    Вывести планируемые команды ffmpeg и dovi_tool без запуска конвертации.
+    Вывести планируемые команды ffmpeg и dovi_tool без запуска конвертации и без
+    изменений файловой системы: не создавать OutDir и временные каталоги, не удалять
+    осиротевшие каталоги .dovi_tmp_*. Явно заданные -LogPath/-LogDir создают лог.
 
 .PARAMETER SkipVerify
     Отключить пост-проверку выходного MP4 через ffprobe.
@@ -1116,7 +1118,7 @@ function Convert-OneFile {
             $destDir = $OutDir
         }
 
-        if (-not (Test-Path -LiteralPath $destDir)) {
+        if (-not $DryRun -and -not (Test-Path -LiteralPath $destDir)) {
             New-Item -ItemType Directory -Path $destDir -Force | Out-Null
         }
 
@@ -1216,30 +1218,31 @@ function Convert-OneFile {
 
         if ($willConvert) {
             $tmpBase = if ($TempDir) { $TempDir } else { Split-Path -Parent $outFile }
+            $tempDirPath = Join-Path $tmpBase ('.dovi_tmp_' + [guid]::NewGuid().ToString('N'))
 
-            if (-not (Test-Path -LiteralPath $tmpBase)) {
-                New-Item -ItemType Directory -Path $tmpBase -Force | Out-Null
-            }
-
-            # Осиротевшие каталоги от прерванных запусков
-            $removedTemp = Remove-OrphanedTempDirs -Roots @($tmpBase) -Force:$CleanTemp
-            if ($removedTemp -gt 0) {
-                $removedTempText = ("  Удалено осиротевших временных каталогов: {0}" -f $removedTemp)
-                Write-LogLine $removedTempText.Trim()
-                Write-ConsoleLine -Text $removedTempText -Color Yellow -MinLevel 1
-            }
-
-            # source.hevc и p81.hevc вместе занимают до двух размеров исходника
-            $requiredBytes = [int64]$File.Length * 2
             if (-not $DryRun) {
+                if (-not (Test-Path -LiteralPath $tmpBase)) {
+                    New-Item -ItemType Directory -Path $tmpBase -Force | Out-Null
+                }
+
+                # Осиротевшие каталоги от прерванных запусков
+                $removedTemp = Remove-OrphanedTempDirs -Roots @($tmpBase) -Force:$CleanTemp
+                if ($removedTemp -gt 0) {
+                    $removedTempText = ("  Удалено осиротевших временных каталогов: {0}" -f $removedTemp)
+                    Write-LogLine $removedTempText.Trim()
+                    Write-ConsoleLine -Text $removedTempText -Color Yellow -MinLevel 1
+                }
+
+                # source.hevc и p81.hevc вместе занимают до двух размеров исходника
+                $requiredBytes = [int64]$File.Length * 2
                 Assert-FreeSpace -Path $tmpBase -RequiredBytes $requiredBytes
+
+                $tempDirCreated = $tempDirPath
+                New-Item -ItemType Directory -Path $tempDirCreated -Force | Out-Null
             }
 
-            $tempDirCreated = Join-Path $tmpBase ('.dovi_tmp_' + [guid]::NewGuid().ToString('N'))
-            New-Item -ItemType Directory -Path $tempDirCreated -Force | Out-Null
-
-            $hevcIn  = Join-Path $tempDirCreated 'source.hevc'
-            $hevcP81 = Join-Path $tempDirCreated 'p81.hevc'
+            $hevcIn  = Join-Path $tempDirPath 'source.hevc'
+            $hevcP81 = Join-Path $tempDirPath 'p81.hevc'
 
             # 1. Извлекаем HEVC из MKV без перекодирования
             $stageNum++
@@ -1646,15 +1649,17 @@ if ($entries.Count -eq 0 -and $pathErrors.Count -eq 0) {
     exit 0
 }
 
-# Убираем осиротевшие временные каталоги в целевых папках при старте
-if ($TempDir) { $cleanupRoots += $TempDir }
-if ($OutDir) { $cleanupRoots += $OutDir }
-if ($cleanupRoots.Count -gt 0) {
-    $removedAtStart = Remove-OrphanedTempDirs -Roots $cleanupRoots -Force:$CleanTemp
-    if ($removedAtStart -gt 0) {
-        $cleanupText = ("Удалено осиротевших временных каталогов: {0}." -f $removedAtStart)
-        Write-LogLine $cleanupText
-        Write-ConsoleLine -Text $cleanupText -Color Yellow -MinLevel 1
+# Убираем осиротевшие временные каталоги в целевых папках при старте (DryRun ничего не удаляет)
+if (-not $DryRun) {
+    if ($TempDir) { $cleanupRoots += $TempDir }
+    if ($OutDir) { $cleanupRoots += $OutDir }
+    if ($cleanupRoots.Count -gt 0) {
+        $removedAtStart = Remove-OrphanedTempDirs -Roots $cleanupRoots -Force:$CleanTemp
+        if ($removedAtStart -gt 0) {
+            $cleanupText = ("Удалено осиротевших временных каталогов: {0}." -f $removedAtStart)
+            Write-LogLine $cleanupText
+            Write-ConsoleLine -Text $cleanupText -Color Yellow -MinLevel 1
+        }
     }
 }
 

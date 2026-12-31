@@ -23,6 +23,13 @@
 
 Проверки выполняются в Windows PowerShell 5.1+; для интеграционных тестов нужен FFmpeg 9.x в `PATH`.
 
+В WSL используйте хостовый `powershell.exe` и FFmpeg 9.x из Windows: Linux-сборка FFmpeg для тестов не подходит. Добавьте в `PATH` папку с хостовыми `ffmpeg.exe`/`ffprobe.exe` (например, `/mnt/c/Users/<user>/AppData/Local/Microsoft/WinGet/Links`) и запускайте команды из репозитория:
+
+```bash
+export PATH="/mnt/c/Users/<user>/AppData/Local/Microsoft/WinGet/Links:$PATH"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./tests/Run-AllTests.ps1
+```
+
 ```powershell
 # Синтаксис
 powershell.exe -NoProfile -Command "$null = [System.Management.Automation.Language.Parser]::ParseFile('scripts\Convert-DolbyVisionMp4.ps1', [ref]$null, [ref]$null)"
