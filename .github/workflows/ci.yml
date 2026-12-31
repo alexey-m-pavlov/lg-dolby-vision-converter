@@ -51,6 +51,48 @@ jobs:
 
           if ($failed) { exit 1 }
 
+      - name: Run PSScriptAnalyzer
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # Update the pinned version here and in README.md together.
+          $pinnedPssaVersion = '1.25.0'
+
+          function Get-PinnedPssaModule {
+            return Get-Module -ListAvailable -Name PSScriptAnalyzer |
+              Where-Object { $_.Version -eq [version]$pinnedPssaVersion } |
+              Select-Object -First 1
+          }
+
+          $module = Get-PinnedPssaModule
+          if (-not $module) {
+            Write-Host "PSScriptAnalyzer $pinnedPssaVersion not found, installing from PSGallery..."
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+            Install-Module -Name PSScriptAnalyzer -RequiredVersion $pinnedPssaVersion -Scope CurrentUser -Force -AllowClobber
+            $module = Get-PinnedPssaModule
+          }
+          if (-not $module) { throw "PSScriptAnalyzer $pinnedPssaVersion is not available" }
+          Import-Module -Name $module.Path -Force
+
+          $files = @(Get-ChildItem -Path scripts, tests -Recurse -File |
+            Where-Object { @('.ps1', '.psm1') -contains $_.Extension.ToLowerInvariant() } |
+            Sort-Object FullName)
+          $settings = Join-Path $PWD 'PSScriptAnalyzerSettings.psd1'
+          $findings = @()
+          foreach ($file in $files) {
+            $findings += @(Invoke-ScriptAnalyzer -Path $file.FullName -Settings $settings)
+          }
+
+          if ($findings.Count -gt 0) {
+            $findings | Sort-Object ScriptName, Line, Column | ForEach-Object {
+              Write-Host ("{0} {1}:{2}:{3}: {4} [{5}]" -f $_.Severity, $_.ScriptName, $_.Line, $_.Column, $_.Message, $_.RuleName) -ForegroundColor Red
+            }
+            throw ("PSScriptAnalyzer found {0} issue(s)" -f $findings.Count)
+          }
+
+          Write-Host ("PSScriptAnalyzer OK: {0} files checked." -f $files.Count)
+
       - name: Check file encodings and line endings
         run: .\tests\Test-FileEncodings.ps1
 
