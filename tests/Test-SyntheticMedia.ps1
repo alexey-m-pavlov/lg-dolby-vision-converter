@@ -393,6 +393,46 @@ try {
         Assert-Match $res.Output 'Проверка: OK' 'строка пост-проверки'
     }
 
+    Test-Case '-AudioBitrate применяется к E-AC3, AC3 и AAC' {
+        $cases = @(
+            @{ Audio = 'Eac3'; Bitrate = '512' },
+            @{ Audio = 'Ac3'; Bitrate = '256' },
+            @{ Audio = 'Aac'; Bitrate = '128' }
+        )
+        foreach ($case in $cases) {
+            $outDir = Join-Path $script:TempRoot ('out_bitrate_' + $case.Audio.ToLower())
+            $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+                '-Path', $multiMkv, '-OutDir', $outDir, '-Audio', $case.Audio,
+                '-AudioBitrate', $case.Bitrate, '-DryRun'
+            )
+            Assert-OutputSuccess $res ("DryRun с -Audio {0}" -f $case.Audio)
+            $codec = $case.Audio.ToLower()
+            Assert-Match $res.Output ("-c:a:0\s+{0}\b" -f [regex]::Escape($codec)) ("кодек {0} в команде" -f $case.Audio)
+            Assert-Match $res.Output ("-b:a:0\s+{0}k\b" -f $case.Bitrate) ("битрейт {0} для {1}" -f $case.Bitrate, $case.Audio)
+            Assert-True (-not (Test-Path -LiteralPath $outDir)) 'DryRun не должен создавать OutDir'
+        }
+    }
+
+    Test-Case '-AudioBitrate вне диапазона и превышение лимита AC3 дают понятные ошибки' {
+        foreach ($bad in @('0', '-64', '1537')) {
+            $outDir = Join-Path $script:TempRoot ('out_bad_bitrate_' + ($bad -replace '-', 'neg'))
+            $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+                '-Path', $multiMkv, '-OutDir', $outDir, '-AudioBitrate', $bad, '-DryRun'
+            )
+            Assert-True ($res.ExitCode -ne 0) ("битрейт {0} должен отклоняться" -f $bad)
+            Assert-Match $res.Output 'Audio\s*Bitrate' ("ошибка упоминает параметр для {0}" -f $bad)
+            Assert-True (-not (Test-Path -LiteralPath $outDir)) 'неверный битрейт не должен создавать OutDir'
+        }
+
+        $outDirAc3 = Join-Path $script:TempRoot 'out_bad_ac3_bitrate'
+        $resAc3 = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDirAc3, '-Audio', 'Ac3', '-AudioBitrate', '768', '-DryRun'
+        )
+        Assert-True ($resAc3.ExitCode -ne 0) 'AC3 с битрейтом 768 кбит/с должен отклоняться'
+        Assert-Match $resAc3.Output '768.*AC3.*640' 'понятная ошибка о лимите AC3'
+        Assert-True (-not (Test-Path -LiteralPath $outDirAc3)) 'ошибка AC3 не должна создавать OutDir'
+    }
+
     Test-Case 'MKV с текстовыми субтитрами: subrip → mov_text с языком и названием' {
         $outDir = Join-Path $script:TempRoot 'out_subtitles'
         $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
