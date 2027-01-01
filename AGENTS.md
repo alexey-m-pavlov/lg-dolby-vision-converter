@@ -36,7 +36,7 @@
 
 - Целевая ОС: Windows 10/11.
 - PowerShell 5.1+ (совместимость с Windows PowerShell обязательна).
-- FFmpeg 9.x: нужны `ffmpeg.exe`, `ffprobe.exe`, bitstream-фильтры `dovi_rpu` и (для HDR10 fallback) `dovi_split`.
+- FFmpeg 9.x: нужны `ffmpeg.exe`, `ffprobe.exe` и bitstream-фильтр `dovi_rpu`; `dovi_split` не требуется, режим HDR10 fallback не реализован (Issue #12 закрыт как неактуальный).
 - `dovi_tool.exe` — для Dolby Vision Profile 7 (преобразование в Profile 8.1), а также опционально для fallback-определения профиля DV в инспекторе.
 - `PSScriptAnalyzer` `1.25.0` — только для статического анализа в CI и локальных проверок; устанавливается из PSGallery.
 - Внешние библиотеки и пакетные менеджеры в runtime не используются.

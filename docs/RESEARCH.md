@@ -60,7 +60,7 @@ ffmpeg -framerate 24000/1001 -i p81.hevc -i source.mkv \
 | `-tag:v dvh1` | Тег HEVC с Dolby Vision (parameter sets в sample entry). Альтернатива — `dvhe`. Для HEVC без DV нужен `hvc1`. |
 | `-movflags +faststart` | Переносит `moov` в начало файла, улучшает старт/перемотку. |
 | `-bsf:v dovi_rpu=compression=none` | Генерирует/обновляет DOVI configuration record для raw HEVC после `dovi_tool`. |
-| `-bsf:v "dovi_split=bl,dovi_rpu=strip=1"` | HDR10 fallback: оставить base layer без EL/RPU и убрать DV-метаданные. Только для Profile 7/8.1; для Profile 5 не подходит. |
+| `-bsf:v "dovi_split=bl,dovi_rpu=strip=1"` | HDR10 fallback: оставить base layer без EL/RPU и убрать DV-метаданные. Только для Profile 7/8.1; для Profile 5 не подходит. В конвертере не используется: режим не реализован (Issue #12 закрыт как неактуальный). |
 | `-bsf:v hevc_mp4toannexb` | Преобразование HEVC из MP4/MKV в Annex B для `-f hevc` и `dovi_tool`. |
 | `-framerate <fps>` | Входная опция raw HEVC demuxer’а: задаёт таймстемпы при сборке MP4 из raw HEVC. Берётся `avg_frame_rate` исходного видео (fallback `r_frame_rate`). |
 | `-max_muxing_queue_size 4096` | Запас на очередь муксинга для больших 4K-потоков. |
@@ -103,7 +103,7 @@ ffmpeg -framerate 24000/1001 -i p81.hevc -i source.mkv \
 |---|---|---|---|
 | **A. Быстрый remux** | Только FFmpeg, `-c:v copy` | 1–5 минут, качество 1:1 | Не подходит для Profile 7 как DV |
 | **B. FFmpeg + dovi_tool** | P7 → P8.1, совместимое аудио, субтитры | Универсально, видео не перекодируется | Нужен `dovi_tool.exe` и временное место |
-| **C. HDR10 fallback** | Убрать DV (`dovi_split` + `dovi_rpu=strip=1`) | Гарантированно играет как HDR10 | Нет Dolby Vision; для P5 нельзя без перекодирования |
+| **C. HDR10 fallback** | Убрать DV (`dovi_split` + `dovi_rpu=strip=1`) | Гарантированно играет как HDR10 | Не реализован (Issue #12 закрыт как неактуальный); нет Dolby Vision; для P5 нельзя без перекодирования |
 | **D. Полное перекодирование** | `libx265`/`libplacebo` в HDR10/SDR | Совместимость с любым ТВ | Долго, потеря качества, уничтожает RPU |
 
 ### A. Быстрый remux
@@ -146,6 +146,8 @@ ffmpeg -hide_banner -y -framerate 24000/1001 -i "p81.hevc" -i "movie.mkv" ^
 Автоматизация — `scripts/Convert-DolbyVisionMp4.ps1`.
 
 ### C. HDR10 fallback (Profile 7 / 8.1)
+
+Режим не реализован: Issue #12 закрыт как неактуальный, конвертер `dovi_split` не требует. Описание сохранено как техническая справка.
 
 ```bat
 ffmpeg -hide_banner -i "movie.mkv" ^
