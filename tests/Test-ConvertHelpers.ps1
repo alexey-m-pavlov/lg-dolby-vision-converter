@@ -231,6 +231,85 @@ Test-Case 'Remove-OrphanedTempDirs удаляет только осиротев�
     }
 }
 
+Test-Case 'Remove-OrphanedTempDirs рекурсивно находит вложенные .dovi_tmp_*' {
+    $root = Join-Path ([IO.Path]::GetTempPath()) ('dovi_cleanup_nested_' + [guid]::NewGuid().ToString('N'))
+    $oldDir = Join-Path $root 'one\two\.dovi_tmp_nested_old'
+    $newDir = Join-Path $root 'one\three\.dovi_tmp_nested_new'
+    $keepDir = Join-Path $root 'one\two\.keep'
+
+    New-Item -ItemType Directory -Path $oldDir, $newDir, $keepDir -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $oldDir 'source.hevc') -Value 'old'
+    Set-Content -LiteralPath (Join-Path $newDir 'source.hevc') -Value 'new'
+    (Get-Item -LiteralPath $oldDir).LastWriteTime = (Get-Date).AddDays(-2)
+    (Get-Item -LiteralPath $newDir).LastWriteTime = Get-Date
+
+    try {
+        $removed = Remove-OrphanedTempDirs -Roots @($root)
+        Assert-Equal 1 $removed 'количество удалённых вложенных старых каталогов'
+        Assert-True (-not (Test-Path -LiteralPath $oldDir)) 'вложенный старый каталог должен быть удалён'
+        Assert-True (Test-Path -LiteralPath $newDir) 'вложенный свежий каталог без -Force не удаляется'
+        Assert-True (Test-Path -LiteralPath $keepDir) 'посторонний вложенный каталог не удаляется'
+
+        $removedForce = Remove-OrphanedTempDirs -Roots @($root) -Force
+        Assert-Equal 1 $removedForce 'количество удалённых вложенных каталогов с -Force'
+        Assert-True (-not (Test-Path -LiteralPath $newDir)) 'вложенный свежий каталог должен удаляться с -Force'
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Test-Case 'Remove-OrphanedTempDirs не обходит и не удаляет reparse points' {
+    $base = Join-Path ([IO.Path]::GetTempPath()) ('dovi_cleanup_reparse_' + [guid]::NewGuid().ToString('N'))
+    $root = Join-Path $base 'root'
+    $target = Join-Path $base 'target'
+    $victim = Join-Path $target '.dovi_tmp_victim'
+    $junction = Join-Path $root 'link'
+    $junctionTemp = Join-Path $root '.dovi_tmp_link'
+
+    New-Item -ItemType Directory -Path $root, $victim -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $victim 'source.hevc') -Value 'victim'
+    (Get-Item -LiteralPath $victim).LastWriteTime = (Get-Date).AddDays(-2)
+
+    try {
+        $null = & cmd.exe /c ('mklink /J "{0}" "{1}"' -f $junction, $target)
+        if ($LASTEXITCODE -ne 0) { throw 'не удалось создать junction для проверки' }
+        $null = & cmd.exe /c ('mklink /J "{0}" "{1}"' -f $junctionTemp, $target)
+        if ($LASTEXITCODE -ne 0) { throw 'не удалось создать junction .dovi_tmp_link для проверки' }
+
+        $removed = Remove-OrphanedTempDirs -Roots @($root) -Force
+        Assert-Equal 0 $removed 'reparse point не должен считаться осиротевшим каталогом'
+        Assert-True (Test-Path -LiteralPath $victim) 'содержимое цели junction не должно удаляться'
+        Assert-True (Test-Path -LiteralPath $junction) 'junction не должен удаляться'
+        Assert-True (Test-Path -LiteralPath $junctionTemp) 'junction с именем .dovi_tmp_* не должен удаляться'
+    } finally {
+        if (Test-Path -LiteralPath $junction) { $null = & cmd.exe /c ('rmdir "{0}"' -f $junction) }
+        if (Test-Path -LiteralPath $junctionTemp) { $null = & cmd.exe /c ('rmdir "{0}"' -f $junctionTemp) }
+        Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Test-Case 'Remove-OrphanedTempDirs защищает активные временные каталоги по маркеру' {
+    $root = Join-Path ([IO.Path]::GetTempPath()) ('dovi_cleanup_active_' + [guid]::NewGuid().ToString('N'))
+    $activeDir = Join-Path $root '.dovi_tmp_active'
+    $reusedPidDir = Join-Path $root '.dovi_tmp_reused_pid'
+
+    New-Item -ItemType Directory -Path $activeDir, $reusedPidDir -Force | Out-Null
+    Set-TempDirMarker -Path $activeDir
+    Set-Content -LiteralPath (Join-Path $activeDir 'source.hevc') -Value 'active'
+    (Get-Item -LiteralPath $activeDir).LastWriteTime = (Get-Date).AddDays(-2)
+    Set-Content -LiteralPath (Join-Path $reusedPidDir '.dovi_active') -Value ("{0} {1}" -f $PID, 1)
+    (Get-Item -LiteralPath $reusedPidDir).LastWriteTime = (Get-Date).AddDays(-2)
+
+    try {
+        $removed = Remove-OrphanedTempDirs -Roots @($root) -Force
+        Assert-Equal 1 $removed 'должен удаляться только каталог с чужим PID'
+        Assert-True (Test-Path -LiteralPath $activeDir) 'активный временный каталог не должен удаляться'
+        Assert-True (-not (Test-Path -LiteralPath $reusedPidDir)) 'каталог с переиспользованным PID должен удаляться'
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Test-Case 'Get-LaunchParametersText форматирует параметры для лога' {
     $lines = @(Get-LaunchParametersText -BoundParameters ([ordered]@{
         Path   = @('a.mkv', 'b.mkv')
