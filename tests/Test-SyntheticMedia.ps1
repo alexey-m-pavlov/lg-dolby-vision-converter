@@ -128,7 +128,9 @@ function Invoke-CmdCapture {
     param(
         [string]$BatchPath,
         [string[]]$Arguments = @(),
-        [hashtable]$Environment = @{}
+        [hashtable]$Environment = @{},
+        [int]$TimeoutSeconds = 0,
+        [switch]$KeepStdinOpen
     )
 
     # Запуск BAT-обёртки через cmd.exe с перехватом вывода и кода возврата
@@ -140,6 +142,7 @@ function Invoke-CmdCapture {
 
     $code = -1
     $output = ''
+    $timedOut = $false
     try {
         $argLine = ''
         foreach ($arg in $Arguments) {
@@ -162,12 +165,29 @@ function Invoke-CmdCapture {
         # Параллельное чтение потоков исключает взаимную блокировку на заполненных каналах
         $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
-        $process.StandardInput.WriteLine()
-        $process.StandardInput.Close()
-        $process.WaitForExit()
+        if (-not $KeepStdinOpen) {
+            $process.StandardInput.WriteLine()
+            $process.StandardInput.Close()
+        }
+        if ($TimeoutSeconds -gt 0) {
+            $finished = $process.WaitForExit($TimeoutSeconds * 1000)
+        } else {
+            $process.WaitForExit()
+            $finished = $true
+        }
+        if (-not $finished) {
+            $timedOut = $true
+            try {
+                & taskkill.exe /PID $process.Id /T /F 2>&1 | Out-Null
+            } catch {
+                try { $process.Kill() } catch { $null = $_ }
+            }
+            $process.WaitForExit()
+        }
         $stdout = $stdoutTask.Result
         $stderr = $stderrTask.Result
         $code = $process.ExitCode
+        if ($timedOut) { $code = -1 }
         $process.Dispose()
         $output = $stdout + $stderr
     } finally {
@@ -179,6 +199,7 @@ function Invoke-CmdCapture {
     return [pscustomobject]@{
         ExitCode = $code
         Output   = $output
+        TimedOut = $timedOut
     }
 }
 
@@ -1139,6 +1160,64 @@ try {
         }
         Assert-OutputSuccess $resFolder 'Get-DV.bat с папкой'
         Assert-Equal 2 ([regex]::Matches($resFolder.Output, '"Path"').Count) 'папка должна обходиться рекурсивно'
+    }
+
+    Test-Case 'BAT-обёртки: спецсимволы в путях и отсутствие дублирования -Recurse' {
+        $scriptsDir = Join-Path $script:RepoRoot 'scripts'
+        $convertBat = Join-Path $scriptsDir 'Convert-DV.bat'
+        $getBat = Join-Path $scriptsDir 'Get-DV.bat'
+        $specialDir = Join-Path $script:TempRoot 'BAT & 100% ! ^ (special)'
+        $specialNested = Join-Path $specialDir 'Sub & 50% ! ^ (nested)'
+        New-Item -ItemType Directory -Path $specialNested -Force | Out-Null
+        $specialFirst = Join-Path $specialDir 'First & 50% ! ^ (1).mkv'
+        $specialSecond = Join-Path $specialNested 'Second & 25% ! ^ (2).mkv'
+        Copy-Item -LiteralPath $multiMkv -Destination $specialFirst
+        Copy-Item -LiteralPath $subtitleMkv -Destination $specialSecond
+
+        $specialOut = Join-Path $script:TempRoot 'BAT out & 100% ! ^ (special)'
+        $resConvert = Invoke-CmdCapture -BatchPath $convertBat -Arguments @(
+            $specialDir, '-OutDir', $specialOut, '-Audio', 'Copy', '-Recurse'
+        ) -Environment @{
+            'DV_NO_PAUSE' = '1'
+        } -KeepStdinOpen -TimeoutSeconds 120
+        Assert-True (-not $resConvert.TimedOut) 'Convert-DV.bat не завершился при DV_NO_PAUSE=1'
+        Assert-OutputSuccess $resConvert 'Convert-DV.bat со спецсимволами и явным -Recurse'
+        $firstOut = Join-Path (Join-Path $specialOut 'BAT & 100% ! ^ (special)') 'First & 50% ! ^ (1)_dv.mp4'
+        $secondOut = Join-Path (Join-Path (Join-Path $specialOut 'BAT & 100% ! ^ (special)') 'Sub & 50% ! ^ (nested)') 'Second & 25% ! ^ (2)_dv.mp4'
+        Assert-True (Test-Path -LiteralPath $firstOut) 'BAT не создал результат для файла верхнего уровня со спецсимволами'
+        Assert-True (Test-Path -LiteralPath $secondOut) 'BAT не создал результат для вложенного файла со спецсимволами'
+
+        $resGet = Invoke-CmdCapture -BatchPath $getBat -Arguments @($specialDir) -Environment @{
+            'DV_NO_PAUSE'   = '1'
+            'DV_EXTRA_ARGS' = '-Recurse -Json -NoDoviTool'
+        } -KeepStdinOpen -TimeoutSeconds 120
+        Assert-True (-not $resGet.TimedOut) 'Get-DV.bat не завершился при DV_NO_PAUSE=1'
+        Assert-OutputSuccess $resGet 'Get-DV.bat со спецсимволами и -Recurse в DV_EXTRA_ARGS'
+        Assert-Equal 2 ([regex]::Matches($resGet.Output, '"Path"').Count) 'папка со спецсимволами должна обходиться рекурсивно без дублирования -Recurse'
+    }
+
+    Test-Case 'BAT-обёртки: DV_NO_PAUSE отключает ожидание клавиши' {
+        $scriptsDir = Join-Path $script:RepoRoot 'scripts'
+        $convertBat = Join-Path $scriptsDir 'Convert-DV.bat'
+        $getBat = Join-Path $scriptsDir 'Get-DV.bat'
+        $inputFile = Join-Path $script:TempRoot 'BAT no pause input.mkv'
+        Copy-Item -LiteralPath $multiMkv -Destination $inputFile
+
+        $resConvert = Invoke-CmdCapture -BatchPath $convertBat -Arguments @(
+            $inputFile, '-DryRun'
+        ) -Environment @{
+            'DV_NO_PAUSE' = '1'
+        } -KeepStdinOpen -TimeoutSeconds 30
+        Assert-True (-not $resConvert.TimedOut) 'Convert-DV.bat ждал нажатия клавиши при DV_NO_PAUSE=1'
+        Assert-OutputSuccess $resConvert 'Convert-DV.bat с DV_NO_PAUSE=1'
+
+        $resGet = Invoke-CmdCapture -BatchPath $getBat -Arguments @(
+            $inputFile, '-NoDoviTool'
+        ) -Environment @{
+            'DV_NO_PAUSE' = '1'
+        } -KeepStdinOpen -TimeoutSeconds 30
+        Assert-True (-not $resGet.TimedOut) 'Get-DV.bat ждал нажатия клавиши при DV_NO_PAUSE=1'
+        Assert-OutputSuccess $resGet 'Get-DV.bat с DV_NO_PAUSE=1'
     }
 
     Test-Case 'Логирование: -LogDir и -LogPath сохраняют параметры, версии, команды, этапы и итог' {
