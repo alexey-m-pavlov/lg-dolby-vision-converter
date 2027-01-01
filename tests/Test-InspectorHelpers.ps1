@@ -41,6 +41,24 @@ function Assert-Match {
     }
 }
 
+function Assert-Throws {
+    param([scriptblock]$Body, [string]$Pattern, [string]$Message)
+
+    $threw = $false
+    $text = ''
+    try {
+        & $Body
+    } catch {
+        $threw = $true
+        $text = $_.Exception.Message
+    }
+
+    if (-not $threw) { throw ("{0}: исключение не возникло" -f $Message) }
+    if ($Pattern -and $text -notmatch $Pattern) {
+        throw ("{0}: сообщение '{1}' не соответствует шаблону '{2}'" -f $Message, $text, $Pattern)
+    }
+}
+
 function New-DvInfoForTest {
     param(
         [bool]$HasDv = $true,
@@ -85,6 +103,7 @@ function New-DvInfoForTest {
 }
 
 $script:DoviMock = Join-Path (Join-Path (Join-Path $PSScriptRoot 'mocks') 'dovi_tool') 'dovi_tool.cmd'
+$script:FfprobeMock = Join-Path (Join-Path (Join-Path $PSScriptRoot 'mocks') 'ffprobe') 'ffprobe.cmd'
 
 Test-Case 'ConvertFrom-DoviInfoJson извлекает dovi_profile из JSON-вывода dovi_tool' {
     $text = "Parsing RPU file...`n{`n  `"dovi_profile`": 8,`n  `"header`": { `"rpu_type`": 2 }`n}"
@@ -220,6 +239,8 @@ Test-Case 'Get-DvInfo различает dovi_tool_missing, parse_failed, no_rpu
         Assert-Equal 'error' $toolError.FallbackStatus 'fallback-статус ошибки dovi_tool'
         Assert-Equal 'error' $toolError.DetectionStatus 'статус ошибки dovi_tool'
         Assert-True $toolError.CheckIncomplete 'ошибка dovi_tool — неполная проверка'
+        Assert-Match $toolError.ErrorText 'simulated extract error' 'stderr dovi_tool сохраняется в результате'
+        Assert-Match $toolError.Source 'simulated extract error' 'stderr dovi_tool включается в сообщение об ошибке'
 
         $env:GR_TEST_DOVI_MODE = $null
         $noRpu = Get-DvInfo -Video $video -File 'movie.mkv' -FormatName 'matroska,webm' `
@@ -256,6 +277,68 @@ Test-Case 'Get-DvInfo различает dovi_tool_missing, parse_failed, no_rpu
     }
 }
 
+Test-Case 'ConvertTo-ProcessArguments экранирует кавычки, слэши и пустые аргументы' {
+    Assert-Equal '""' (ConvertTo-ProcessArguments @('')) 'пустой аргумент'
+    Assert-Equal 'plain' (ConvertTo-ProcessArguments @('plain')) 'простой аргумент'
+    Assert-Equal '"with space"' (ConvertTo-ProcessArguments @('with space')) 'аргумент с пробелом'
+    Assert-Equal '"He said \"Hi\""' (ConvertTo-ProcessArguments @('He said "Hi"')) 'кавычки в аргументе'
+    Assert-Equal '"a\\\"b"' (ConvertTo-ProcessArguments @('a\"b')) 'обратный слэш перед кавычкой'
+    Assert-Equal '"path with space\\"' (ConvertTo-ProcessArguments @('path with space\')) 'завершающий обратный слэш'
+    Assert-Equal '"\""' (ConvertTo-ProcessArguments @('"')) 'аргумент из одной кавычки'
+    Assert-Equal '"" "with space" plain' (ConvertTo-ProcessArguments @('', 'with space', 'plain')) 'несколько аргументов'
+}
+
+Test-Case 'ConvertTo-ProcessArguments передаёт спецсимволы во внешний процесс без искажений' {
+    $psExe = (Get-Process -Id $PID).Path
+    $argScript = Join-Path ([IO.Path]::GetTempPath()) ('dovi_args_' + [guid]::NewGuid().ToString('N') + '.ps1')
+    $content = @(
+        'param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Items)'
+        '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)'
+        'foreach ($item in $Items) { [Console]::Out.WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$item))) }'
+    ) -join "`r`n"
+    [IO.File]::WriteAllText($argScript, $content, [Text.Encoding]::ASCII)
+    try {
+        $expectedArgs = @('He said "Hi"', 'a\"b', 'path with space\trailing\', 'quote"slash\')
+        $captureArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $argScript) + $expectedArgs
+        $res = Invoke-Capture -Exe $psExe -Arguments $captureArgs
+        Assert-Equal 0 $res.ExitCode ('код возврата разбора аргументов: ' + $res.StandardError)
+        $actualArgs = @(([string]$res.Output).Trim() -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object {
+            [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_))
+        })
+        Assert-Equal $expectedArgs.Count $actualArgs.Count 'количество переданных аргументов'
+        for ($i = 0; $i -lt $expectedArgs.Count; $i++) {
+            Assert-Equal $expectedArgs[$i] $actualArgs[$i] ("аргумент {0}" -f $i)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $argScript) {
+            Remove-Item -LiteralPath $argScript -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+Test-Case 'Invoke-Capture возвращает StandardError и код ошибки' {
+    $psExe = (Get-Process -Id $PID).Path
+    $res = Invoke-Capture -Exe $psExe -Arguments @(
+        '-NoProfile', '-Command', "[Console]::Error.WriteLine('capture-stderr-line'); exit 3"
+    )
+
+    Assert-Equal 3 $res.ExitCode 'код возврата внешнего процесса'
+    Assert-Match ([string]$res.StandardError) 'capture-stderr-line' 'stderr возвращается в StandardError'
+    Assert-True (-not $res.TimedOut) 'обычная ошибка не должна быть таймаутом'
+}
+
+Test-Case 'Get-MediaProbe включает stderr ffprobe в сообщение об ошибке' {
+    $oldRealFfprobe = $env:GR_TEST_REAL_FFPROBE
+    try {
+        $env:GR_TEST_REAL_FFPROBE = $null
+        Assert-Throws -Message 'stderr ffprobe в ошибке' -Pattern '(?s)ffprobe не смог прочитать файл.*GR_TEST_REAL_FFPROBE is not set' -Body {
+            Get-MediaProbe -File 'missing.mkv' -FfprobePath $script:FfprobeMock
+        }
+    } finally {
+        $env:GR_TEST_REAL_FFPROBE = $oldRealFfprobe
+    }
+}
+
 Test-Case 'Invoke-Capture прерывает долгий процесс по таймауту' {
     $psExe = (Get-Process -Id $PID).Path
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -265,6 +348,51 @@ Test-Case 'Invoke-Capture прерывает долгий процесс по т
     Assert-True $res.TimedOut 'долгий процесс должен быть помечен таймаутом'
     Assert-Equal -2 $res.ExitCode 'код возврата при таймауте'
     Assert-True ($sw.Elapsed.TotalSeconds -lt 8) 'таймаут не должен ждать завершения процесса'
+}
+
+Test-Case 'Invoke-Capture при таймауте завершает дочерние процессы' {
+    $psExe = (Get-Process -Id $PID).Path
+    $pidFile = Join-Path ([IO.Path]::GetTempPath()) ('dovi_child_' + [guid]::NewGuid().ToString('N') + '.pid')
+    $parentScript = Join-Path ([IO.Path]::GetTempPath()) ('dovi_parent_' + [guid]::NewGuid().ToString('N') + '.ps1')
+    $parentContent = @(
+        'param([string]$PidFile)'
+        '$child = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @(''-NoProfile'', ''-Command'', ''Start-Sleep -Seconds 30'') -PassThru'
+        'Set-Content -LiteralPath $PidFile -Value $child.Id'
+        'Start-Sleep -Seconds 30'
+    ) -join "`r`n"
+    [IO.File]::WriteAllText($parentScript, $parentContent, [Text.Encoding]::ASCII) | Out-Null
+    $childPid = 0
+    try {
+        $res = Invoke-Capture -Exe $psExe -Arguments @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $parentScript, $pidFile
+        ) -TimeoutSeconds 4
+        Assert-True $res.TimedOut 'родительский процесс должен быть помечен таймаутом'
+        Assert-True (Test-Path -LiteralPath $pidFile) 'дочерний процесс должен успеть запуститься'
+        $childPid = [int](Get-Content -LiteralPath $pidFile -Raw).Trim()
+
+        $stopped = $false
+        for ($i = 0; $i -lt 30; $i++) {
+            $child = Get-Process -Id $childPid -ErrorAction SilentlyContinue
+            if (-not $child) {
+                $stopped = $true
+                break
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-True $stopped 'дочерний процесс должен быть завершён вместе с деревом'
+    } finally {
+        if ($childPid -gt 0) {
+            $leftover = Get-Process -Id $childPid -ErrorAction SilentlyContinue
+            if ($leftover) {
+                try { Stop-Process -Id $childPid -Force } catch { $null = $_ }
+            }
+        }
+        foreach ($path in @($pidFile, $parentScript)) {
+            if (Test-Path -LiteralPath $path) {
+                Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
 }
 
 Test-Case 'Get-LgVideoVerdict: MKV с DV требует remux в MP4' {

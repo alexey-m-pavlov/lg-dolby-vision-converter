@@ -293,5 +293,36 @@ Test-Case 'Get-ToolVersionLines выводит версии и статусы и
     Assert-True ($text -match 'ffprobe: не проверено') 'отсутствующая проверка ffprobe'
 }
 
+Test-Case 'Format-CommandLine использует общее экранирование аргументов' {
+    $line = Format-CommandLine 'C:\ffmpeg.exe' @('title=He said "Hi"', 'path with space\')
+    Assert-Equal '"C:\ffmpeg.exe" "title=He said \"Hi\"" "path with space\\"' $line 'команда с кавычками и завершающим слэшем'
+}
+
+Test-Case 'Invoke-Native добавляет последние строки stderr в исключение при -Quiet без лога' {
+    $psExe = (Get-Process -Id $PID).Path
+    $oldUiLevel = $script:UiLevel
+    $oldLogFile = $script:LogFilePath
+    try {
+        $script:UiLevel = 0
+        $script:LogFilePath = $null
+        $message = ''
+        try {
+            Invoke-Native -Exe $psExe -Arguments @(
+                '-NoProfile', '-Command',
+                "[Console]::Error.WriteLine('native-stderr-tail'); [Console]::Error.WriteLine('last-error-line'); exit 7"
+            )
+        } catch {
+            $message = $_.Exception.Message
+        }
+
+        Assert-True ([bool]($message -match 'кодом 7')) 'сообщение содержит код возврата'
+        Assert-True ([bool]($message -match 'native-stderr-tail')) 'сообщение содержит stderr при -Quiet'
+        Assert-True ([bool]($message -match 'last-error-line')) 'сообщение содержит последние строки stderr'
+    } finally {
+        $script:UiLevel = $oldUiLevel
+        $script:LogFilePath = $oldLogFile
+    }
+}
+
 Write-Host ("Итого: PASS {0}, FAIL {1}" -f $script:Passed, $script:Failed)
 if ($script:Failed -gt 0) { exit 1 }
