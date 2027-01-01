@@ -324,5 +324,51 @@ Test-Case 'Invoke-Native добавляет последние строки stde
     }
 }
 
+Test-Case 'Get-ConversionOutputPath сохраняет папку-источник в OutDir' {
+    $root = Join-Path ([IO.Path]::GetTempPath()) ('dovi_paths_' + [guid]::NewGuid().ToString('N'))
+    $movieDir = Join-Path $root 'Movies'
+    $nestedDir = Join-Path $movieDir 'Nested'
+    New-Item -ItemType Directory -Path $nestedDir -Force | Out-Null
+    $explicitFile = Join-Path $movieDir 'movie.mkv'
+    $nestedFile = Join-Path $nestedDir 'movie.mkv'
+    Set-Content -LiteralPath $explicitFile -Value 'a'
+    Set-Content -LiteralPath $nestedFile -Value 'b'
+    $outDir = Join-Path $root 'Out'
+    try {
+        $explicitOut = Get-ConversionOutputPath -File (Get-Item -LiteralPath $explicitFile) -InputRoot $null -OutDir $outDir
+        Assert-Equal (Join-Path (Join-Path $outDir 'Movies') 'movie_dv.mp4') $explicitOut 'путь для явного файла'
+
+        $folderOut = Get-ConversionOutputPath -File (Get-Item -LiteralPath $nestedFile) -InputRoot $movieDir -OutDir $outDir
+        Assert-Equal (Join-Path (Join-Path (Join-Path $outDir 'Movies') 'Nested') 'movie_dv.mp4') $folderOut 'путь для файла из папки'
+
+        $sameDirOut = Get-ConversionOutputPath -File (Get-Item -LiteralPath $explicitFile) -InputRoot $null -OutDir ''
+        Assert-Equal (Join-Path $movieDir 'movie_dv.mp4') $sameDirOut 'путь рядом с исходником'
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Test-Case 'Get-OutputPathCollisionErrors находит коллизии итоговых путей' {
+    $fileA = [pscustomobject]@{ FullName = 'C:\in\a\movie.mkv' }
+    $fileB = [pscustomobject]@{ FullName = 'C:\in\b\movie.mkv' }
+    $fileC = [pscustomobject]@{ FullName = 'C:\in\c\other.mkv' }
+    $entries = @(
+        [pscustomobject]@{ File = $fileA; OutputPath = 'C:\out\same\movie_dv.mp4' }
+        [pscustomobject]@{ File = $fileB; OutputPath = 'c:\OUT\SAME\movie_dv.mp4' }
+        [pscustomobject]@{ File = $fileC; OutputPath = 'C:\out\other\other_dv.mp4' }
+    )
+
+    $collisions = @(Get-OutputPathCollisionErrors -Entries $entries)
+    Assert-Equal 1 $collisions.Count 'количество коллизий'
+    Assert-Equal 2 $collisions[0].Files.Count 'число конфликтующих файлов'
+    Assert-True ($collisions[0].Message -match 'Конфликт итоговых путей.*movie_dv\.mp4.*movie\.mkv') 'понятное сообщение о коллизии'
+
+    $single = @(
+        [pscustomobject]@{ File = $fileA; OutputPath = 'C:\out\a\movie_dv.mp4' }
+        [pscustomobject]@{ File = $fileB; OutputPath = 'C:\out\b\movie_dv.mp4' }
+    )
+    Assert-Equal 0 (@(Get-OutputPathCollisionErrors -Entries $single)).Count 'без коллизий ошибок нет'
+}
+
 Write-Host ("Итого: PASS {0}, FAIL {1}" -f $script:Passed, $script:Failed)
 if ($script:Failed -gt 0) { exit 1 }

@@ -322,6 +322,7 @@ function New-SubtitleFixture {
 }
 
 $script:TempRoot = Join-Path ([IO.Path]::GetTempPath()) ('dovi_media_tests_' + [guid]::NewGuid().ToString('N'))
+$script:TempFolderName = Split-Path -Leaf $script:TempRoot
 New-Item -ItemType Directory -Path $script:TempRoot -Force | Out-Null
 
 $exitCode = 0
@@ -355,7 +356,7 @@ try {
         )
         Assert-OutputSuccess $res 'конвертация multi.mkv'
 
-        $outFile = Join-Path $outDir 'multi_dv.mp4'
+        $outFile = Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'
         Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 не создан'
 
         $probe = Get-RealProbe -File $outFile
@@ -378,7 +379,7 @@ try {
         )
         Assert-OutputSuccess $res 'конвертация subtitles.mkv'
 
-        $outFile = Join-Path $outDir 'subtitles_dv.mp4'
+        $outFile = Join-Path (Join-Path $outDir $script:TempFolderName) 'subtitles_dv.mp4'
         Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 с субтитрами не создан'
 
         $probe = Get-RealProbe -File $outFile
@@ -442,7 +443,7 @@ try {
         Assert-Match $res.Output '\-c:v\s+copy' 'в команде должно быть копирование видео'
         Assert-Match $res.Output 'multi_dv\..*\.tmp\.mp4' 'в команде должен быть временный выходной файл'
         Assert-True (-not (Test-Path -LiteralPath $outDir)) 'DryRun не должен создавать OutDir'
-        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'multi_dv.mp4'))) 'DryRun не должен создавать MP4'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'))) 'DryRun не должен создавать MP4'
     }
 
     Test-Case '-DryRun не меняет файловую систему, кроме явно запрошенного лога' {
@@ -526,7 +527,7 @@ try {
         )
         Assert-OutputSuccess $res 'конвертация с -AudioTracks'
 
-        $outFile = Join-Path $outDir 'multi_dv.mp4'
+        $outFile = Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'
         Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 с выбранными дорожками не создан'
         $outProbe = Get-RealProbe -File $outFile
         $outAudios = @($outProbe.streams | Where-Object { $_.codec_type -eq 'audio' })
@@ -542,7 +543,7 @@ try {
         Assert-True ($resAudio.ExitCode -ne 0) 'отсутствующий ID аудио должен давать ошибку'
         Assert-Match $resAudio.Output 'Аудиодорожка с ID 999 не найдена' 'ошибка отсутствующего аудио'
         Assert-Match $resAudio.Output 'Доступные ID' 'список доступных ID аудио'
-        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDirMissingAudio 'multi_dv.mp4'))) 'MP4 не должен создаваться'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path (Join-Path $outDirMissingAudio $script:TempFolderName) 'multi_dv.mp4'))) 'MP4 не должен создаваться'
 
         $outDirBadAudio = Join-Path $script:TempRoot 'out_bad_audio_token'
         $resBadAudio = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
@@ -577,7 +578,7 @@ try {
         Assert-True ($res.ExitCode -ne 0) 'повреждённый файл должен давать ошибку'
         Assert-Match $res.Output 'ffprobe не смог прочитать файл' 'сообщение об ошибке чтения'
         Assert-Match $res.Output 'ОШИБКА:' 'строка ошибки в выводе конвертера'
-        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'broken_dv.mp4'))) 'MP4 для повреждённого файла не создаётся'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path (Join-Path $outDir $script:TempFolderName) 'broken_dv.mp4'))) 'MP4 для повреждённого файла не создаётся'
 
         $resInspector = Invoke-ScriptCapture -ScriptPath $script:InspectorPath -Arguments @(
             '-Path', $brokenFile, '-Json', '-NoDoviTool'
@@ -610,7 +611,7 @@ try {
         )
         Assert-OutputSuccess $res 'конвертация файла с кириллицей и пробелами'
 
-        $outFile = Join-Path $outDir 'Фильм с пробелами_dv.mp4'
+        $outFile = Join-Path (Join-Path $outDir 'Медиа с пробелами') 'Фильм с пробелами_dv.mp4'
         Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 с кириллическим именем не создан'
         $outProbe = Get-RealProbe -File $outFile
         $outAudioCount = @($outProbe.streams | Where-Object { $_.codec_type -eq 'audio' }).Count
@@ -642,7 +643,7 @@ try {
         Assert-OutputSuccess $res 'конвертация Profile 8 с моком ffprobe'
         Assert-Match $res.Output 'DOVI profile 8' 'пост-проверка должна видеть Profile 8'
 
-        $outFile = Join-Path $outDir 'multi_dv.mp4'
+        $outFile = Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'
         Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 для Profile 8 не создан'
         $probe = Get-RealProbe -File $outFile
         $video = @($probe.streams | Where-Object { $_.codec_type -eq 'video' })[0]
@@ -677,7 +678,7 @@ try {
         Assert-Match $res.Output 'Проверка: OK.*DOVI profile 8' 'пост-проверка видит DOVI configuration record'
         Assert-Match $res.Output 'DV: Profile 8' 'сводка содержит профиль из RPU'
 
-        $outFile = Join-Path $outDir 'multi_dv.mp4'
+        $outFile = Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'
         Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 для RPU-only DV не создан'
         $probe = Get-RealProbe -File $outFile
         $video = @($probe.streams | Where-Object { $_.codec_type -eq 'video' })[0]
@@ -705,7 +706,7 @@ try {
         Assert-Match $res.Output 'Наличие Dolby Vision не определено' 'предупреждение о неполной проверке'
         Assert-Match $res.Output 'DV: не проверено \(error\)' 'сводка не утверждает отсутствие DV'
 
-        $outFile = Join-Path $outDir 'multi_dv.mp4'
+        $outFile = Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'
         Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 при неполной проверке не создан'
         $probe = Get-RealProbe -File $outFile
         $video = @($probe.streams | Where-Object { $_.codec_type -eq 'video' })[0]
@@ -729,7 +730,7 @@ try {
         Assert-Match $res.Output 'Profile 5 и 8\.x' 'ошибка перечисляет поддерживаемые профили'
         Assert-Match $res.Output 'Рекомендация' 'ошибка содержит рекомендацию'
         Assert-True ($res.Output -notmatch 'Проверка: OK') 'неподдерживаемый профиль не должен получать OK'
-        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'multi_dv.mp4'))) 'MP4 для Profile 4 не создаётся'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'))) 'MP4 для Profile 4 не создаётся'
     }
 
     Test-Case 'Пост-проверка отклоняет неподдерживаемый профиль DV в результате' {
@@ -747,7 +748,7 @@ try {
         Assert-True ($res.ExitCode -ne 0) 'неподдерживаемый профиль в результате должен давать ошибку'
         Assert-Match $res.Output 'Проверка выходного файла не пройдена' 'сообщение о провале пост-проверки'
         Assert-Match $res.Output 'профиль Dolby Vision 4 не поддерживается LG' 'пост-проверка называет профиль'
-        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'multi_dv.mp4'))) 'некорректный MP4 должен удаляться'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'))) 'некорректный MP4 должен удаляться'
         $leftover = @(Get-ChildItem -LiteralPath $outDir -Force -File -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like '*.tmp.mp4' })
         Assert-Equal 0 $leftover.Count 'временный MP4 должен удаляться после провала проверки'
@@ -755,8 +756,8 @@ try {
 
     Test-Case 'Ошибка ffmpeg не оставляет временных файлов и сохраняет прежний результат с -Force' {
         $outDir = Join-Path $script:TempRoot 'out_ffmpeg_fail'
-        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
-        $existingOut = Join-Path $outDir 'multi_dv.mp4'
+        $existingOut = Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $existingOut) -Force | Out-Null
         Set-Content -LiteralPath $existingOut -Value 'sentinel' -Encoding Ascii
 
         $envMap = @{
@@ -775,8 +776,8 @@ try {
 
     Test-Case 'Провал пост-проверки с -Force сохраняет прежний результат и не оставляет временных файлов' {
         $outDir = Join-Path $script:TempRoot 'out_verify_fail_force'
-        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
-        $existingOut = Join-Path $outDir 'multi_dv.mp4'
+        $existingOut = Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $existingOut) -Force | Out-Null
         Set-Content -LiteralPath $existingOut -Value 'sentinel' -Encoding Ascii
 
         $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
@@ -824,7 +825,7 @@ try {
             Assert-True ($res.Output -notmatch 'Предупреждение: Profile 7') ("не должно быть предупреждения о remux Profile 7 ({0})" -f $variant.Name)
             Assert-True (-not (Test-Path -LiteralPath $outDir)) ("OutDir не должен создаваться ({0})" -f $variant.Name)
             Assert-True (-not (Test-Path -LiteralPath $tempDir)) ("TempDir не должен создаваться ({0})" -f $variant.Name)
-            Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'multi_dv.mp4'))) ("выходной MP4 не должен создаваться ({0})" -f $variant.Name)
+            Assert-True (-not (Test-Path -LiteralPath (Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'))) ("выходной MP4 не должен создаваться ({0})" -f $variant.Name)
         }
     }
 
@@ -896,8 +897,8 @@ try {
         )
         foreach ($dvProfile in @('5', '8')) {
             $outDir = Join-Path $script:TempRoot ('out_existing_wrong_mode_p' + $dvProfile)
-            New-Item -ItemType Directory -Path $outDir -Force | Out-Null
-            $existingOut = Join-Path $outDir 'multi_dv.mp4'
+            $existingOut = Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'
+            New-Item -ItemType Directory -Path (Split-Path -Parent $existingOut) -Force | Out-Null
             Set-Content -LiteralPath $existingOut -Value 'sentinel' -Encoding Ascii
             $envMap = @{
                 'GR_TEST_REAL_FFPROBE'           = $script:RealFfprobe
@@ -944,7 +945,7 @@ try {
         Assert-Match $res.Output 'Этап 3/4: Сборка MP4' 'этап сборки MP4'
         Assert-Match $res.Output 'Этап 4/4: Проверка результата' 'этап проверки результата'
 
-        $outFile = Join-Path $outDir 'multi_dv.mp4'
+        $outFile = Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'
         Assert-True (Test-Path -LiteralPath $outFile) 'выходной MP4 для Profile 7 не создан'
         $probe = Get-RealProbe -File $outFile
         $video = @($probe.streams | Where-Object { $_.codec_type -eq 'video' })[0]
@@ -965,7 +966,7 @@ try {
         Assert-Match $ffmpegText '\-strict unofficial' 'флаг -strict unofficial'
         Assert-Match $ffmpegText '\-tag:v dvh1' 'тег dvh1 при сборке MP4'
 
-        $leftoverTemp = @(Get-ChildItem -LiteralPath $outDir -Force -Directory -ErrorAction SilentlyContinue |
+        $leftoverTemp = @(Get-ChildItem -LiteralPath $outDir -Force -Recurse -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like '.dovi_tmp_*' })
         Assert-Equal 0 $leftoverTemp.Count 'временные каталоги .dovi_tmp_* должны удаляться'
         $leftoverHevc = @(Get-ChildItem -LiteralPath $outDir -Force -Recurse -Filter '*.hevc' -ErrorAction SilentlyContinue)
@@ -986,16 +987,76 @@ try {
             $firstMkv, $secondMkv, '-OutDir', $outMulti, '-Audio', 'Copy'
         )
         Assert-OutputSuccess $resMulti 'конвертация нескольких файлов'
-        Assert-True (Test-Path -LiteralPath (Join-Path $outMulti 'Первый файл_dv.mp4')) 'нет результата для первого файла'
-        Assert-True (Test-Path -LiteralPath (Join-Path $outMulti 'Второй файл_dv.mp4')) 'нет результата для второго файла'
+        Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $outMulti 'Мультифайлы с пробелами') 'Первый файл_dv.mp4')) 'нет результата для первого файла'
+        Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $outMulti 'Вложенная папка') 'Второй файл_dv.mp4')) 'нет результата для второго файла'
 
         $outFolder = Join-Path $script:TempRoot 'Результат папки'
         $resFolder = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
             $multiDir, '-OutDir', $outFolder, '-Recurse', '-Audio', 'Copy'
         )
         Assert-OutputSuccess $resFolder 'рекурсивная конвертация папки'
-        Assert-True (Test-Path -LiteralPath (Join-Path $outFolder 'Первый файл_dv.mp4')) 'нет результата верхнего уровня'
-        Assert-True (Test-Path -LiteralPath (Join-Path $outFolder 'Вложенная папка\Второй файл_dv.mp4')) 'нет вложенного результата'
+        Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $outFolder 'Мультифайлы с пробелами') 'Первый файл_dv.mp4')) 'нет результата верхнего уровня'
+        Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $outFolder 'Мультифайлы с пробелами') 'Вложенная папка\Второй файл_dv.mp4')) 'нет вложенного результата'
+    }
+
+    Test-Case 'Конвертер: одинаковые имена из разных папок разводятся по папкам-источникам' {
+        $sourceA = Join-Path $script:TempRoot 'Источник A'
+        $sourceB = Join-Path $script:TempRoot 'Источник B'
+        New-Item -ItemType Directory -Path $sourceA, $sourceB -Force | Out-Null
+        $fileA = Join-Path $sourceA 'movie.mkv'
+        $fileB = Join-Path $sourceB 'movie.mkv'
+        Copy-Item -LiteralPath $multiMkv -Destination $fileA
+        Copy-Item -LiteralPath $subtitleMkv -Destination $fileB
+
+        $outDir = Join-Path $script:TempRoot 'out_collision_resolved'
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            $fileA, $fileB, '-OutDir', $outDir, '-Audio', 'Copy'
+        )
+        Assert-OutputSuccess $res 'конвертация одинаковых имён из разных папок'
+        $outA = Join-Path (Join-Path $outDir 'Источник A') 'movie_dv.mp4'
+        $outB = Join-Path (Join-Path $outDir 'Источник B') 'movie_dv.mp4'
+        Assert-True (Test-Path -LiteralPath $outA) 'нет результата из папки A'
+        Assert-True (Test-Path -LiteralPath $outB) 'нет результата из папки B'
+        Assert-Match $res.Output 'Готово: успешно 2, пропущено 0, ошибок 0' 'сводка без пропусков и ошибок'
+    }
+
+    Test-Case 'Конвертер: оставшиеся коллизии путей дают ошибку до обработки' {
+        $rootA = Join-Path $script:TempRoot 'collision_root_a'
+        $rootB = Join-Path $script:TempRoot 'collision_root_b'
+        $dirA = Join-Path $rootA 'Same'
+        $dirB = Join-Path $rootB 'Same'
+        New-Item -ItemType Directory -Path $dirA, $dirB -Force | Out-Null
+        $fileA = Join-Path $dirA 'movie.mkv'
+        $fileB = Join-Path $dirB 'movie.mkv'
+        Copy-Item -LiteralPath $multiMkv -Destination $fileA
+        Copy-Item -LiteralPath $multiMkv -Destination $fileB
+
+        $outDir = Join-Path $script:TempRoot 'out_collision_error'
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            $fileA, $fileB, '-OutDir', $outDir, '-Audio', 'Copy'
+        )
+        Assert-True ($res.ExitCode -ne 0) 'коллизия путей должна давать ошибку'
+        Assert-Match $res.Output 'Конфликт итоговых путей' 'понятное сообщение о коллизии'
+        Assert-Match $res.Output 'Готово: успешно 0, пропущено 0, ошибок 2' 'коллизии учитываются как ошибки'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path (Join-Path $outDir 'Same') 'movie_dv.mp4'))) 'при коллизии MP4 не создаётся'
+    }
+
+    Test-Case 'Конвертер: пропуск существующего результата учитывается в сводке' {
+        $outDir = Join-Path $script:TempRoot 'out_skip_summary'
+        $first = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir, '-Audio', 'Copy'
+        )
+        Assert-OutputSuccess $first 'первая конвертация для проверки пропуска'
+        $expectedOut = Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'
+        Assert-True (Test-Path -LiteralPath $expectedOut) 'нет результата первой конвертации'
+
+        $second = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir, '-Audio', 'Copy'
+        )
+        Assert-OutputSuccess $second 'повторный запуск без -Force'
+        Assert-Match $second.Output 'Пропуск \(уже есть\)' 'сообщение о пропуске существующего файла'
+        Assert-Match $second.Output 'Готово: успешно 0, пропущено 1, ошибок 0' 'пропуск учитывается отдельно от успеха'
+        Assert-True ($second.Output -notmatch 'Файл обработан успешно') 'пропущенный файл не должен считаться успешным'
     }
 
     Test-Case 'Convert-DV.bat через cmd.exe: файлы, папка, параметры и отсутствие -Force по умолчанию' {
@@ -1014,8 +1075,8 @@ try {
             $batFirst, $batSecond, '-OutDir', $batOut, '-Audio', 'Copy'
         )
         Assert-OutputSuccess $resFiles 'Convert-DV.bat с несколькими файлами'
-        $firstOut = Join-Path $batOut 'First file_dv.mp4'
-        $secondOut = Join-Path $batOut 'Второй файл_dv.mp4'
+        $firstOut = Join-Path (Join-Path $batOut 'BAT тест') 'First file_dv.mp4'
+        $secondOut = Join-Path (Join-Path $batOut 'Подпапка') 'Второй файл_dv.mp4'
         Assert-True (Test-Path -LiteralPath $firstOut) 'BAT не создал результат для первого файла'
         Assert-True (Test-Path -LiteralPath $secondOut) 'BAT не создал результат для второго файла'
 
@@ -1024,8 +1085,8 @@ try {
             $batDir, '-OutDir', $batFolderOut, '-Audio', 'Copy'
         )
         Assert-OutputSuccess $resFolder 'Convert-DV.bat с папкой'
-        Assert-True (Test-Path -LiteralPath (Join-Path $batFolderOut 'First file_dv.mp4')) 'BAT не обработал файл верхнего уровня'
-        Assert-True (Test-Path -LiteralPath (Join-Path $batFolderOut 'Подпапка\Второй файл_dv.mp4')) 'BAT не передал -Recurse для папки'
+        Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $batFolderOut 'BAT тест') 'First file_dv.mp4')) 'BAT не обработал файл верхнего уровня'
+        Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $batFolderOut 'BAT тест') 'Подпапка\Второй файл_dv.mp4')) 'BAT не передал -Recurse для папки'
     }
 
     Test-Case 'Convert-DV.bat: DV_EXTRA_ARGS и перезапись только с -Force' {
@@ -1039,7 +1100,7 @@ try {
             'DV_EXTRA_ARGS' = ('-OutDir "{0}" -Audio Copy' -f $batOut)
         }
         Assert-OutputSuccess $resEnv 'Convert-DV.bat с DV_EXTRA_ARGS'
-        $envOut = Join-Path $batOut 'BAT env input_dv.mp4'
+        $envOut = Join-Path (Join-Path $batOut $script:TempFolderName) 'BAT env input_dv.mp4'
         Assert-True (Test-Path -LiteralPath $envOut) 'DV_EXTRA_ARGS с -OutDir не применён'
 
         Set-Content -LiteralPath $envOut -Value 'sentinel' -Encoding Ascii
@@ -1115,7 +1176,7 @@ try {
         Assert-True (Test-Path -LiteralPath $explicitLog) 'лог по -LogPath не создан'
         $explicitText = Get-Content -LiteralPath $explicitLog -Raw
         Assert-Match $explicitText 'Этап 1/2: Сборка MP4' 'этапы в явном логе'
-        Assert-Match $explicitText 'Готово: успешно 1, ошибок 0' 'итог запуска в явном логе'
+        Assert-Match $explicitText 'Готово: успешно 1, пропущено 0, ошибок 0' 'итог запуска в явном логе'
 
         $resBoth = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
             '-Path', $multiMkv, '-OutDir', $explicitOutDir, '-LogPath', $explicitLog, '-LogDir', $logDir
@@ -1147,8 +1208,8 @@ try {
         Assert-Match $logText '\| Output #0' 'вывод ffmpeg в логе ошибки'
         Assert-Match $logText 'ОШИБКА: Проверка выходного файла не пройдена' 'текст ошибки в логе'
         Assert-Match $logText 'профиль Dolby Vision 4' 'детали ошибки в логе'
-        Assert-Match $logText 'Готово: успешно 0, ошибок 1' 'итог с ошибкой в логе'
-        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'multi_dv.mp4'))) 'некорректный MP4 должен удаляться'
+        Assert-Match $logText 'Готово: успешно 0, пропущено 0, ошибок 1' 'итог с ошибкой в логе'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path (Join-Path $outDir $script:TempFolderName) 'multi_dv.mp4'))) 'некорректный MP4 должен удаляться'
     }
 
     Test-Case 'Режимы -Quiet и -Verbose управляют выводом в консоль' {
@@ -1157,11 +1218,11 @@ try {
             '-Path', $multiMkv, '-OutDir', $quietOut, '-Quiet'
         )
         Assert-OutputSuccess $resQuiet 'конвертация с -Quiet'
-        Assert-True (Test-Path -LiteralPath (Join-Path $quietOut 'multi_dv.mp4')) 'MP4 при -Quiet не создан'
+        Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $quietOut $script:TempFolderName) 'multi_dv.mp4')) 'MP4 при -Quiet не создан'
         Assert-True ($resQuiet.Output -notmatch 'Этап') '-Quiet не должен выводить этапы'
         Assert-True ($resQuiet.Output -notmatch 'Видео:') '-Quiet не должен выводить сводку по дорожкам'
         Assert-True ($resQuiet.Output -notmatch 'Проверка: OK') '-Quiet не должен выводить строку проверки'
-        Assert-Match $resQuiet.Output 'Готово: успешно 1, ошибок 0' 'итоговая сводка при -Quiet'
+        Assert-Match $resQuiet.Output 'Готово: успешно 1, пропущено 0, ошибок 0' 'итоговая сводка при -Quiet'
 
         $verboseOut = Join-Path $script:TempRoot 'out_verbose'
         $resVerbose = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
