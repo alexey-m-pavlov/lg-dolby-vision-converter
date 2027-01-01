@@ -26,7 +26,9 @@
 
 .PARAMETER OutDir
     Папка для готовых MP4. По умолчанию результаты создаются рядом с исходниками
-    с суффиксом _dv.mp4. При обработке папки структура подпапок сохраняется.
+    с суффиксом _dv.mp4. При указании OutDir для явно переданного файла добавляется
+    имя его родительской папки, а для папки сохраняются её корень и структура
+    подпапок. Оставшиеся коллизии итоговых путей внутри запуска считаются ошибкой.
 
 .PARAMETER Mode
     Режим обработки:
@@ -1035,9 +1037,75 @@ function Test-OutputResult {
     }
 }
 
+# Вычисление итогового пути MP4 с сохранением папки-источника в OutDir
+function Get-ConversionOutputPath {
+    param(
+        [System.IO.FileInfo]$File,
+        [string]$InputRoot,
+        [string]$OutDir
+    )
+
+    if (-not $OutDir) {
+        return (Join-Path $File.DirectoryName ($File.BaseName + '_dv.mp4'))
+    }
+
+    # Для папки сохраняем её корень и вложенную структуру, для файла — родительскую папку
+    $sourceFolder = if ($InputRoot) {
+        Split-Path -Leaf $InputRoot
+    } else {
+        $File.Directory.Name
+    }
+
+    $destDir = Join-Path $OutDir $sourceFolder
+    if ($InputRoot) {
+        $rel = $File.FullName.Substring($InputRoot.Length).TrimStart([char[]]@('\', '/'))
+        $relDir = Split-Path -Parent $rel
+        if ($relDir) { $destDir = Join-Path $destDir $relDir }
+    }
+
+    return (Join-Path $destDir ($File.BaseName + '_dv.mp4'))
+}
+
+# Поиск коллизий итоговых путей в пределах одного запуска
+function Get-OutputPathCollisionErrors {
+    param([object[]]$Entries)
+
+    $groups = @{}
+    foreach ($entry in @($Entries)) {
+        if (-not $entry -or -not $entry.OutputPath) { continue }
+        $key = [IO.Path]::GetFullPath($entry.OutputPath).ToLowerInvariant()
+        if (-not $groups.ContainsKey($key)) {
+            $groups[$key] = New-Object System.Collections.ArrayList
+        }
+        [void]$groups[$key].Add($entry)
+    }
+
+    $collisions = @()
+    foreach ($key in @($groups.Keys | Sort-Object)) {
+        $items = @($groups[$key])
+        if ($items.Count -le 1) { continue }
+
+        $outputPath = [string]$items[0].OutputPath
+        $files = @($items | ForEach-Object { [string]$_.File.FullName })
+        $message = ("Конфликт итоговых путей: несколько файлов претендуют на '{0}': {1}." -f `
+            $outputPath, ($files -join ', '))
+        $collisions += [pscustomobject]@{
+            OutputPath = $outputPath
+            Files      = $files
+            Message    = $message
+        }
+    }
+
+    return $collisions
+}
+
 # Конвертация одного MKV в MP4 с выбором дорожек и проверкой
 function Convert-OneFile {
-    param([System.IO.FileInfo]$File, [string]$InputRoot)
+    param(
+        [System.IO.FileInfo]$File,
+        [string]$InputRoot,
+        [string]$OutputPath
+    )
 
     # Читаем метаданные и выбираем основной видеопоток
     $probe = Get-MediaProbe -File $File.FullName -FfprobePath $script:Ffprobe
@@ -1198,29 +1266,27 @@ function Convert-OneFile {
         ''
     }
 
-    # Формируем путь результата
-    if ($OutDir) {
-        if ($InputRoot) {
-            $rel = $File.FullName.Substring($InputRoot.Length).TrimStart([char[]]@('\', '/'))
-            $relDir = Split-Path -Parent $rel
-            $destDir = if ($relDir) { Join-Path $OutDir $relDir } else { $OutDir }
-        } else {
-            $destDir = $OutDir
-        }
+    # Используем предварительно вычисленный путь результата
+    $outFile = if ($OutputPath) {
+        $OutputPath
+    } else {
+        Get-ConversionOutputPath -File $File -InputRoot $InputRoot -OutDir $OutDir
+    }
 
-        if (-not $DryRun -and -not (Test-Path -LiteralPath $destDir)) {
+    if ($OutDir -and -not $DryRun) {
+        $destDir = Split-Path -Parent $outFile
+        if (-not (Test-Path -LiteralPath $destDir)) {
             New-Item -ItemType Directory -Path $destDir -Force | Out-Null
         }
-
-        $outFile = Join-Path $destDir ($File.BaseName + '_dv.mp4')
-    } else {
-        $outFile = Join-Path $File.DirectoryName ($File.BaseName + '_dv.mp4')
     }
 
     if ((Test-Path -LiteralPath $outFile) -and -not $Force) {
         Write-LogLine ("Пропуск: файл уже существует — {0}" -f $outFile)
         Write-ConsoleLine -Text ("  Пропуск (уже есть): $outFile") -Color Yellow -MinLevel 1
-        return
+        return [pscustomobject]@{
+            Status     = 'Skipped'
+            OutputFile = $outFile
+        }
     }
 
     # Сводка по выбранным дорожкам
@@ -1587,8 +1653,16 @@ function Convert-OneFile {
 
     if ($DryRun) {
         Write-LogLine ("Результат: DryRun для {0}" -f $File.FullName)
-    } else {
-        Write-LogLine ("Результат: успешно — {0}" -f $outFile)
+        return [pscustomobject]@{
+            Status     = 'DryRun'
+            OutputFile = $outFile
+        }
+    }
+
+    Write-LogLine ("Результат: успешно — {0}" -f $outFile)
+    return [pscustomobject]@{
+        Status     = 'Converted'
+        OutputFile = $outFile
     }
 }
 
@@ -1707,8 +1781,10 @@ foreach ($rawPath in @($Path)) {
             if (-not $seenFiles.ContainsKey($key)) {
                 $seenFiles[$key] = $true
                 $entries += [pscustomobject]@{
-                    File      = $foundFile
-                    InputRoot = $inputRoot
+                    File       = $foundFile
+                    InputRoot  = $inputRoot
+                    OutputPath = Get-ConversionOutputPath -File $foundFile -InputRoot $inputRoot -OutDir $OutDir
+                    Error      = $null
                 }
             }
         }
@@ -1718,8 +1794,10 @@ foreach ($rawPath in @($Path)) {
         if (-not $seenFiles.ContainsKey($key)) {
             $seenFiles[$key] = $true
             $entries += [pscustomobject]@{
-                File      = $item
-                InputRoot = $null
+                File       = $item
+                InputRoot  = $null
+                OutputPath = Get-ConversionOutputPath -File $item -InputRoot $null -OutDir $OutDir
+                Error      = $null
             }
         }
     }
@@ -1745,8 +1823,19 @@ if (-not $DryRun) {
     }
 }
 
-# Пакетная обработка файлов с подсчётом успехов и ошибок
+# Проверяем коллизии итоговых путей до начала обработки
+$collisions = @(Get-OutputPathCollisionErrors -Entries $entries)
+foreach ($collision in $collisions) {
+    foreach ($entry in $entries) {
+        if ($entry.OutputPath -eq $collision.OutputPath) {
+            $entry.Error = $collision.Message
+        }
+    }
+}
+
+# Пакетная обработка файлов с подсчётом успехов, пропусков и ошибок
 $ok = 0
+$skipped = 0
 $fail = $pathErrors.Count
 
 # Обрабатываем файлы по одному, ошибки не прерывают пакет
@@ -1760,10 +1849,27 @@ for ($i = 0; $i -lt $entries.Count; $i++) {
     Write-ConsoleLine -Text $fileHeader -Color Cyan -MinLevel 1
 
     try {
-        Convert-OneFile -File $file -InputRoot $entry.InputRoot
-        $ok++
+        if ($entry.Error) { throw $entry.Error }
+
+        $result = Convert-OneFile -File $file -InputRoot $entry.InputRoot -OutputPath $entry.OutputPath
         $elapsed = ((Get-Date) - $fileStart).TotalSeconds
-        Write-LogLine ("Файл обработан успешно за {0:N1} с." -f $elapsed)
+        switch ($result.Status) {
+            'Converted' {
+                $ok++
+                Write-LogLine ("Файл обработан успешно за {0:N1} с." -f $elapsed)
+            }
+            'Skipped' {
+                $skipped++
+                Write-LogLine ("Файл пропущен (уже существует) за {0:N1} с." -f $elapsed)
+            }
+            'DryRun' {
+                $skipped++
+                Write-LogLine ("Файл пропущен (DryRun) за {0:N1} с." -f $elapsed)
+            }
+            default {
+                throw ("Неизвестный статус обработки файла: {0}" -f $result.Status)
+            }
+        }
     } catch {
         $fail++
         $elapsed = ((Get-Date) - $fileStart).TotalSeconds
@@ -1773,7 +1879,7 @@ for ($i = 0; $i -lt $entries.Count; $i++) {
 }
 
 # Итоговая сводка, путь к логу и код возврата
-$summaryText = ("Готово: успешно {0}, ошибок {1}." -f $ok, $fail)
+$summaryText = ("Готово: успешно {0}, пропущено {1}, ошибок {2}." -f $ok, $skipped, $fail)
 Write-LogLine $summaryText
 Write-Host $summaryText
 if ($script:LogFilePath) {
