@@ -4,7 +4,7 @@
 # PowerShell scripts: UTF-8 with BOM and CRLF in the working tree.
 # Git has no dedicated BOM attribute: the BOM is preserved as file content,
 # set by .editorconfig (charset = utf-8-bom) and enforced by
-# tests/Test-FileEncodings.ps1.
+# tests/FileEncodings.Tests.ps1.
 *.ps1 text eol=crlf whitespace=cr-at-eol
 *.psm1 text eol=crlf whitespace=cr-at-eol
 *.psd1 text eol=crlf whitespace=cr-at-eol
