@@ -17,7 +17,7 @@
     Перед конвертацией Profile 7 проверяется свободное место, очищаются осиротевшие
     временные каталоги .dovi_tmp_* и выводится предупреждение для VFR-источников.
     Перед началом обработки выполняется preflight окружения: версии ffmpeg/ffprobe,
-    BSF dovi_rpu/dovi_split, энкодеры eac3/ac3/aac и наличие dovi_tool.
+    BSF dovi_rpu, энкодеры eac3/ac3/aac и наличие dovi_tool.
     Поддерживает несколько входных файлов и папок, пакетную обработку и рекурсивный обход.
 
 .PARAMETER Path
@@ -109,7 +109,7 @@
 .EXAMPLE
     .\scripts\Convert-DolbyVisionMp4.ps1 -SelfCheck
 
-    Выведет таблицу проверок ffmpeg/ffprobe, BSF dovi_rpu/dovi_split, энкодеров
+    Выведет таблицу проверок ffmpeg/ffprobe, BSF dovi_rpu, энкодеров
     eac3/ac3/aac, наличия и версии dovi_tool, а также итоговый статус.
 
 .EXAMPLE
@@ -209,6 +209,8 @@ if ($Quiet) { $script:UiLevel = 0 }
 # Состояние лог-файла текущего запуска
 $script:LogFilePath = $null
 $script:LogEncoding = New-Object System.Text.UTF8Encoding($true)
+# Результат общего preflight для повторного использования при обработке файлов
+$script:PreflightResult = $null
 
 # Проверка минимального уровня вывода в консоль
 function Test-ConsoleLevel {
@@ -416,6 +418,7 @@ function Get-PreflightResult {
 
     $checks = @()
     $ffmpegReady = $false
+    $ffmpegNotCheckedReason = 'не проверено: ffmpeg недоступен'
 
     # FFmpeg: наличие и версия
     if (-not $FfmpegPath) {
@@ -427,10 +430,11 @@ function Get-PreflightResult {
         if (-not $ver) {
             $checks += New-PreflightCheck -Name 'ffmpeg' -Status 'FAIL' `
                 -Details ("не удалось определить версию ({0})" -f $FfmpegPath) -Required $true
+            $ffmpegNotCheckedReason = 'не проверено: не удалось определить версию ffmpeg'
         } elseif ($ver.Major -lt $MinFfmpegMajor) {
             $checks += New-PreflightCheck -Name 'ffmpeg' -Status 'FAIL' `
                 -Details ("версия {0}, требуется {1}.x ({2})" -f $ver.Text, $MinFfmpegMajor, $FfmpegPath) -Required $true
-            $ffmpegReady = $true
+            $ffmpegNotCheckedReason = 'не проверено: версия ffmpeg ниже требуемой'
         } else {
             $checks += New-PreflightCheck -Name 'ffmpeg' -Status 'OK' `
                 -Details ("{0} ({1})" -f $ver.Text, $FfmpegPath) -Required $true
@@ -468,16 +472,15 @@ function Get-PreflightResult {
         if ($encRes.ExitCode -eq 0) { $encoderOutput = $encRes.Output }
     }
 
-    # Проверка bitstream-фильтров Dolby Vision в сборке ffmpeg
+    # Проверка bitstream-фильтра Dolby Vision в сборке ffmpeg
     $bsfChecks = @(
-        @{ Name = 'BSF dovi_rpu'; Missing = 'не найден в сборке FFmpeg (нужен для Dolby Vision в MP4)' },
-        @{ Name = 'BSF dovi_split'; Missing = 'не найден в сборке FFmpeg (нужен для HDR10 fallback)' }
+        @{ Name = 'BSF dovi_rpu'; Missing = 'не найден в сборке FFmpeg (нужен для Dolby Vision в MP4)' }
     )
     foreach ($item in $bsfChecks) {
         $token = $item.Name.Substring(4)
         if (-not $ffmpegReady) {
             $checks += New-PreflightCheck -Name $item.Name -Status 'FAIL' `
-                -Details 'не проверено: ffmpeg недоступен' -Required $true
+                -Details $ffmpegNotCheckedReason -Required $true
         } elseif (Test-ListContainsName -Output $bsfOutput -Name $token) {
             $checks += New-PreflightCheck -Name $item.Name -Status 'OK' -Details 'доступен' -Required $true
         } else {
@@ -494,7 +497,7 @@ function Get-PreflightResult {
     foreach ($item in $encoderChecks) {
         if (-not $ffmpegReady) {
             $checks += New-PreflightCheck -Name $item.Name -Status 'FAIL' `
-                -Details 'не проверено: ffmpeg недоступен' -Required $true
+                -Details $ffmpegNotCheckedReason -Required $true
         } elseif (Test-ListContainsName -Output $encoderOutput -Name $item.Token) {
             $checks += New-PreflightCheck -Name $item.Name -Status 'OK' -Details 'доступен' -Required $true
         } else {
@@ -677,15 +680,6 @@ function Invoke-Native {
         }
         throw $message
     }
-}
-
-# Проверка доступности bitstream-фильтра ffmpeg
-function Test-BsfAvailable {
-    param([string]$Name)
-
-    $res = Invoke-Capture -Exe $script:Ffmpeg -Arguments @('-hide_banner', '-bsfs')
-    if ($res.ExitCode -ne 0) { return $false }
-    return (($res.Output -split "`r?`n") -contains $Name)
 }
 
 # Разбор и валидация списка ID дорожек из аргументов
@@ -1403,7 +1397,12 @@ function Convert-OneFile {
         if ($video.codec_name -ne 'hevc') {
             throw 'Конвертация Profile 7 поддерживается только для HEVC.'
         }
-        if (-not (Test-BsfAvailable 'dovi_rpu')) {
+        # Используем результат общего preflight вместо повторного вызова ffmpeg -bsfs
+        $doviRpuCheck = $null
+        if ($script:PreflightResult -and $script:PreflightResult.Checks) {
+            $doviRpuCheck = @($script:PreflightResult.Checks | Where-Object { $_.Name -eq 'BSF dovi_rpu' }) | Select-Object -First 1
+        }
+        if (-not $doviRpuCheck -or $doviRpuCheck.Status -ne 'OK') {
             throw 'В этой сборке FFmpeg нет bitstream-фильтра dovi_rpu. Нужен свежий FFmpeg 9.x.'
         }
 
@@ -1804,6 +1803,7 @@ if (-not $Path -or @($Path).Count -eq 0) {
 
 # Общий preflight до начала обработки файлов
 $preflight = Get-PreflightResult -FfmpegPath $script:Ffmpeg -FfprobePath $script:Ffprobe -DoviToolPath $script:DoviTool
+$script:PreflightResult = $preflight
 $toolLines = @(Get-ToolVersionLines -Preflight $preflight)
 Write-LogLine 'Версии инструментов:'
 foreach ($line in $toolLines) { Write-LogLine $line }

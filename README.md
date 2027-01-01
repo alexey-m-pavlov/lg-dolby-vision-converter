@@ -26,7 +26,7 @@
 ## Требования
 
 - Windows 10/11, Windows PowerShell 5.1+.
-- **FFmpeg 9.x** (`ffmpeg.exe` и `ffprobe.exe` в `PATH`) — нужны bitstream-фильтры `dovi_rpu` и `dovi_split`, а также энкодеры `eac3`, `ac3`, `aac`.
+- **FFmpeg 9.x** (`ffmpeg.exe` и `ffprobe.exe` в `PATH`) — нужен bitstream-фильтр `dovi_rpu`, а также энкодеры `eac3`, `ac3`, `aac`.
 - **`dovi_tool.exe`** — нужен для преобразования Dolby Vision Profile 7 в Profile 8.1, а также для проверки наличия RPU в HEVC MKV без `DOVI configuration record`. Скачать Windows-сборку можно из [GitHub Releases](https://github.com/quietvoid/dovi_tool/releases). Положите `dovi_tool.exe` рядом со скриптом или добавьте в `PATH`. Если `dovi_tool` недоступен или проверка завершилась ошибкой/таймаутом, наличие Dolby Vision не считается подтверждённо отсутствующим: инспектор показывает неполную проверку, а конвертер выводит предупреждение.
 - Свободное место на диске для временного HEVC при конвертации Profile 7 (около двух размеров исходного файла: `source.hevc` + `p81.hevc`). Перед извлечением скрипт проверяет свободное место и при нехватке завершает обработку файла с ошибкой, указывая требуемый и доступный объём.
 
@@ -132,7 +132,7 @@ LG webOS воспроизводит Dolby Vision **Profile 5** и **Profile 8.x*
 Перед обработкой файлов скрипт выполняет общий preflight и при отсутствии обязательного компонента завершается с ошибкой до начала конвертации. Проверяются:
 
 - наличие и версия `ffmpeg` и `ffprobe` (требуется 9.x);
-- bitstream-фильтры `dovi_rpu` и `dovi_split`;
+- bitstream-фильтр `dovi_rpu`;
 - энкодеры `eac3`, `ac3`, `aac`;
 - наличие и версия `dovi_tool` (предупреждение, если его нет: он нужен только для Profile 7).
 
@@ -151,7 +151,6 @@ LG webOS воспроизводит Dolby Vision **Profile 5** и **Profile 8.x*
 ffmpeg             OK     9.1 (C:\Tools\ffmpeg\bin\ffmpeg.exe)
 ffprobe            OK     9.1 (C:\Tools\ffmpeg\bin\ffprobe.exe)
 BSF dovi_rpu       OK     доступен
-BSF dovi_split     OK     доступен
 Энкодер eac3       OK     доступен
 Энкодер ac3        OK     доступен
 Энкодер aac        OK     доступен
@@ -292,7 +291,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Get-DolbyVisi
 - Profile 7 FEL: enhancement layer отбрасывается; телевизор LG всё равно не умеет его декодировать.
 - Profile 5 нельзя «освобождать» от DV простым strip — цвета станут неверными (IPTPQc2). Для LG оставляем Profile 5 в MP4.
 - PGS/HDMV и другие растровые субтитры в MP4 не поддерживаются: конвертер пропускает их с предупреждением. Используйте внешний SRT или конвертируйте текст заранее.
-- HDR10 fallback для Profile 7/8.1 описан в [`docs/RESEARCH.md`](docs/RESEARCH.md); для Profile 5 он не подходит.
+- Режим HDR10 fallback (`dovi_split` + `dovi_rpu=strip=1`) в конвертере не реализован: Issue #12 закрыт как неактуальный; техническое описание сохранено в [`docs/RESEARCH.md`](docs/RESEARCH.md).
 - VFR-источники: при сборке из raw HEVC с `-framerate` возможны расхождения таймстемпов и рассинхронизация; скрипт выводит предупреждение, если `avg_frame_rate` и `r_frame_rate` различаются.
 - Видео никогда не перекодируется. Полное перекодирование в HDR10/SDR требуется только для несовместимых источников и описано как отдельный тяжёлый вариант.
 - Dolby Vision Profile 5 и 8.x поддерживаются LG; Profile 7 преобразуется в 8.1. Профили вне 5/7/8 (4, 6, 9 и другие) и неопределённый профиль не обрабатываются как совместимые: конвертер завершает файл с ошибкой и рекомендацией, инспектор помечает файл как не поддерживаемый LG.

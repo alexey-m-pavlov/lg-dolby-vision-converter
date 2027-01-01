@@ -73,9 +73,9 @@ Test-Case 'Parse-ToolVersion разбирает версии ffmpeg, ffprobe и 
 }
 
 Test-Case 'Test-ListContainsName находит BSF и энкодеры в списках FFmpeg' {
-    $bsfs = "dovi_rpu`ndovi_split`nhevc_metadata"
+    $bsfs = "dovi_rpu`nhevc_metadata"
     Assert-True (Test-ListContainsName -Output $bsfs -Name 'dovi_rpu') 'dovi_rpu должен находиться'
-    Assert-True (Test-ListContainsName -Output $bsfs -Name 'dovi_split') 'dovi_split должен находиться'
+    Assert-True (Test-ListContainsName -Output $bsfs -Name 'hevc_metadata') 'hevc_metadata должен находиться'
     Assert-True (-not (Test-ListContainsName -Output $bsfs -Name 'dovi')) 'частичное совпадение не считается'
 
     $encoders = " A....D aac                  AAC (Advanced Audio Coding)`n A....D ac3                  ATSC A/52A (AC-3)`n A....D eac3                 ATSC A/52 E-AC-3"
@@ -89,10 +89,92 @@ Test-Case 'Get-PreflightResult отмечает отсутствие обяза�
     $result = Get-PreflightResult -FfmpegPath '' -FfprobePath '' -DoviToolPath ''
     Assert-True (-not $result.Ok) 'при отсутствии ffmpeg preflight не должен проходить'
     Assert-Equal 'FAIL' $result.Status 'итоговый статус при ошибках'
-    Assert-Equal 7 $result.Failures.Count 'количество ошибок обязательных компонентов'
+    Assert-Equal 6 $result.Failures.Count 'количество ошибок обязательных компонентов'
     Assert-Equal 1 $result.Warnings.Count 'dovi_tool должен давать предупреждение, а не ошибку'
     Assert-Equal 'dovi_tool' $result.Warnings[0].Name 'предупреждение относится к dovi_tool'
-    Assert-Equal 8 $result.Checks.Count 'общее количество строк проверки'
+    Assert-Equal 7 $result.Checks.Count 'общее количество строк проверки'
+    $checkNames = @($result.Checks | ForEach-Object { $_.Name })
+    Assert-True ($checkNames -notcontains 'BSF dovi_split') 'dovi_split не должен проверяться preflight'
+    foreach ($name in @('BSF dovi_rpu', 'Энкодер eac3', 'Энкодер ac3', 'Энкодер aac')) {
+        $check = @($result.Checks | Where-Object { $_.Name -eq $name })[0]
+        Assert-Equal 'FAIL' $check.Status ("{0} должен быть FAIL при отсутствии ffmpeg" -f $name)
+        Assert-True ($check.Details -match 'не проверено') ("{0} должен быть помечен как не проверенный" -f $name)
+    }
+}
+
+Test-Case 'Get-PreflightResult не запускает BSF и энкодеры при устаревшем ffmpeg' {
+    $originalCapture = ${function:Invoke-Capture}
+    $script:PreflightMockCalls = New-Object System.Collections.Generic.List[string]
+    try {
+        function Invoke-Capture {
+            param([string]$Exe, [string[]]$Arguments)
+
+            $script:PreflightMockCalls.Add(($Exe + ' ' + ($Arguments -join ' ')))
+            if ($Exe -like '*ffmpeg*' -and $Arguments -contains '-version') {
+                return [pscustomobject]@{ ExitCode = 0; Output = 'ffmpeg version 8.0 Copyright (c)'; StandardError = '' }
+            }
+            if ($Exe -like '*ffprobe*' -and $Arguments -contains '-version') {
+                return [pscustomobject]@{ ExitCode = 0; Output = 'ffprobe version 9.1 Copyright (c)'; StandardError = '' }
+            }
+            throw ("Неожиданный вызов внешнего инструмента: {0} {1}" -f $Exe, ($Arguments -join ' '))
+        }
+
+        $result = Get-PreflightResult -FfmpegPath 'ffmpeg.exe' -FfprobePath 'ffprobe.exe' -DoviToolPath ''
+    } finally {
+        Set-Item -Path function:Invoke-Capture -Value $originalCapture
+        $script:PreflightMockCalls = $null
+    }
+
+    Assert-Equal 'FAIL' $result.Status 'устаревший ffmpeg должен давать FAIL'
+    Assert-Equal 5 $result.Failures.Count 'ошибки ffmpeg, BSF и трёх энкодеров'
+    foreach ($name in @('BSF dovi_rpu', 'Энкодер eac3', 'Энкодер ac3', 'Энкодер aac')) {
+        $check = @($result.Checks | Where-Object { $_.Name -eq $name })[0]
+        Assert-Equal 'FAIL' $check.Status ("{0} должен быть FAIL при устаревшем ffmpeg" -f $name)
+        Assert-True ($check.Details -match 'не проверено: версия ffmpeg ниже требуемой') ("{0} должен явно указывать, что проверка не выполнялась" -f $name)
+    }
+}
+
+Test-Case 'Get-PreflightResult обходится без dovi_split в сборке FFmpeg' {
+    $originalCapture = ${function:Invoke-Capture}
+    $script:PreflightMockCalls = New-Object System.Collections.Generic.List[string]
+    try {
+        function Invoke-Capture {
+            param([string]$Exe, [string[]]$Arguments)
+
+            $script:PreflightMockCalls.Add(($Exe + ' ' + ($Arguments -join ' ')))
+            if ($Exe -like '*ffmpeg*' -and $Arguments -contains '-version') {
+                return [pscustomobject]@{ ExitCode = 0; Output = 'ffmpeg version 9.1 Copyright (c)'; StandardError = '' }
+            }
+            if ($Exe -like '*ffmpeg*' -and $Arguments -contains '-bsfs') {
+                return [pscustomobject]@{ ExitCode = 0; Output = "dovi_rpu`nhevc_metadata"; StandardError = '' }
+            }
+            if ($Exe -like '*ffmpeg*' -and $Arguments -contains '-encoders') {
+                return [pscustomobject]@{
+                    ExitCode = 0
+                    Output = " A....D aac  AAC`n A....D ac3  AC-3`n A....D eac3 E-AC-3"
+                    StandardError = ''
+                }
+            }
+            if ($Exe -like '*ffprobe*' -and $Arguments -contains '-version') {
+                return [pscustomobject]@{ ExitCode = 0; Output = 'ffprobe version 9.1 Copyright (c)'; StandardError = '' }
+            }
+            if ($Exe -like '*dovi_tool*' -and $Arguments -contains '--version') {
+                return [pscustomobject]@{ ExitCode = 0; Output = 'dovi_tool 2.3.5'; StandardError = '' }
+            }
+            throw ("Неожиданный вызов внешнего инструмента: {0} {1}" -f $Exe, ($Arguments -join ' '))
+        }
+
+        $result = Get-PreflightResult -FfmpegPath 'ffmpeg.exe' -FfprobePath 'ffprobe.exe' -DoviToolPath 'dovi_tool.exe'
+    } finally {
+        Set-Item -Path function:Invoke-Capture -Value $originalCapture
+        $script:PreflightMockCalls = $null
+    }
+
+    Assert-True $result.Ok 'preflight должен проходить без dovi_split'
+    Assert-Equal 'OK' $result.Status 'все обязательные компоненты доступны'
+    $checkNames = @($result.Checks | ForEach-Object { $_.Name })
+    Assert-True ($checkNames -notcontains 'BSF dovi_split') 'dovi_split не должен требоваться'
+    Assert-Equal 'OK' (@($result.Checks | Where-Object { $_.Name -eq 'BSF dovi_rpu' })[0]).Status 'dovi_rpu доступен'
 }
 
 Test-Case 'Get-DvProfileSupport классифицирует профили Dolby Vision для LG' {
