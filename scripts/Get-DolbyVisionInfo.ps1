@@ -748,7 +748,15 @@ function Get-FileInspection {
                 $warnings += 'наличие Dolby Vision не проверено: dovi_tool не найден'
             }
             'error' {
-                $warnings += 'наличие Dolby Vision не определено: ошибка dovi_tool'
+                $errorDetail = ''
+                if ($dvInfo.PSObject.Properties['ErrorText'] -and $dvInfo.ErrorText) {
+                    $errorDetail = [string]$dvInfo.ErrorText
+                }
+                if ($errorDetail) {
+                    $warnings += ('наличие Dolby Vision не определено: ошибка dovi_tool ({0})' -f $errorDetail)
+                } else {
+                    $warnings += 'наличие Dolby Vision не определено: ошибка dovi_tool'
+                }
             }
             default {
                 $warnings += 'проверка RPU через dovi_tool прервана по таймауту — наличие Dolby Vision не подтверждено'

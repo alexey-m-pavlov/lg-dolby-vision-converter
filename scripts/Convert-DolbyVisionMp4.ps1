@@ -345,10 +345,7 @@ function Write-Stage {
 function Format-CommandLine {
     param([string]$Exe, [string[]]$Arguments)
 
-    $parts = foreach ($arg in $Arguments) {
-        if ($arg -match '[\s"]') { '"' + ($arg -replace '"', '\"') + '"' } else { $arg }
-    }
-    return ('"{0}" {1}' -f $Exe, ($parts -join ' '))
+    return ('"{0}" {1}' -f $Exe, (ConvertTo-ProcessArguments $Arguments))
 }
 
 # Разбор первой строки вывода инструмента с номером версии
@@ -618,6 +615,9 @@ function Invoke-Native {
         # Читаем stdout и stderr одновременно, чтобы избежать взаимной блокировки
         $outTask = $proc.StandardOutput.ReadLineAsync()
         $errTask = $proc.StandardError.ReadLineAsync()
+        # Последние строки stderr сохраняются для текста исключения
+        $stderrTail = New-Object System.Collections.Generic.List[string]
+        $maxStderrLines = 20
 
         while ($null -ne $outTask -or $null -ne $errTask) {
             $didWork = $false
@@ -641,6 +641,10 @@ function Invoke-Native {
                     $errTask = $null
                 } else {
                     Write-NativeOutputLine -Line $errLine
+                    [void]$stderrTail.Add([string]$errLine)
+                    while ($stderrTail.Count -gt $maxStderrLines) {
+                        $stderrTail.RemoveAt(0)
+                    }
                     $errTask = $proc.StandardError.ReadLineAsync()
                 }
                 $didWork = $true
@@ -661,8 +665,11 @@ function Invoke-Native {
     if ($code -ne 0) {
         Write-LogLine ("Команда завершилась с кодом {0}: {1}" -f $code, $commandText)
         $message = "Команда завершилась с кодом {0}: {1}" -f $code, $commandText
+        if ($stderrTail.Count -gt 0) {
+            $message += ("`nПоследние строки stderr:`n" + ($stderrTail -join "`n"))
+        }
         if ($script:LogFilePath) {
-            $message += (" Полный вывод в логе: {0}" -f $script:LogFilePath)
+            $message += ("`nПолный вывод в логе: {0}" -f $script:LogFilePath)
         }
         throw $message
     }
@@ -1064,11 +1071,21 @@ function Convert-OneFile {
         -DoviToolPath $script:DoviTool -ProfileText $profText
 
     if (-not $dvInfo.HasDv -and $dvCheckIncomplete) {
+        $dvErrorDetail = ''
+        if ($dvInfo.PSObject.Properties['ErrorText'] -and $dvInfo.ErrorText) {
+            $dvErrorDetail = [string]$dvInfo.ErrorText
+        }
         $dvCheckMessage = switch ($dvDetectionStatus) {
             'disabled' { 'Наличие Dolby Vision не проверено: проверка через dovi_tool отключена; файл обрабатывается как обычный HEVC.' }
             'tool_missing' { 'Наличие Dolby Vision не проверено: dovi_tool не найден; файл обрабатывается как обычный HEVC.' }
             'timeout' { 'Наличие Dolby Vision не проверено: проверка RPU через dovi_tool прервана по таймауту; файл обрабатывается как обычный HEVC.' }
-            'error' { 'Наличие Dolby Vision не определено: ошибка dovi_tool; файл обрабатывается как обычный HEVC.' }
+            'error' {
+                if ($dvErrorDetail) {
+                    ('Наличие Dolby Vision не определено: ошибка dovi_tool ({0}); файл обрабатывается как обычный HEVC.' -f $dvErrorDetail)
+                } else {
+                    'Наличие Dolby Vision не определено: ошибка dovi_tool; файл обрабатывается как обычный HEVC.'
+                }
+            }
             default { 'Наличие Dolby Vision не проверено; файл обрабатывается как обычный HEVC.' }
         }
         Write-LogLine ("Предупреждение: " + $dvCheckMessage)

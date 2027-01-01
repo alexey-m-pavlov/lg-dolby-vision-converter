@@ -25,17 +25,89 @@ function Resolve-Tool {
     throw "Не найден $Name. Установите FFmpeg (ffmpeg + ffprobe) в PATH или положите .exe рядом со скриптом."
 }
 
-# Сборка строки аргументов для процесса .NET без потери путей с пробелами
+# Экранирование одного аргумента по правилам Windows CRT/CommandLineToArgvW
+function ConvertTo-ProcessArgument {
+    param([string]$Value)
+
+    if ($Value -eq '') { return '""' }
+    if ($Value -notmatch '[\s"]') { return $Value }
+
+    $builder = New-Object System.Text.StringBuilder
+    [void]$builder.Append('"')
+    $backslashes = 0
+    for ($i = 0; $i -lt $Value.Length; $i++) {
+        $ch = $Value[$i]
+        if ($ch -eq '\') {
+            $backslashes++
+            continue
+        }
+        if ($ch -eq '"') {
+            # Удваиваем обратные слэши перед кавычкой и экранируем саму кавычку
+            if ($backslashes -gt 0) {
+                [void]$builder.Append('\', $backslashes * 2)
+                $backslashes = 0
+            }
+            [void]$builder.Append('\"')
+            continue
+        }
+        if ($backslashes -gt 0) {
+            [void]$builder.Append('\', $backslashes)
+            $backslashes = 0
+        }
+        [void]$builder.Append($ch)
+    }
+    # Завершающие обратные слэши удваиваются, чтобы не экранировать закрывающую кавычку
+    if ($backslashes -gt 0) {
+        [void]$builder.Append('\', $backslashes * 2)
+    }
+    [void]$builder.Append('"')
+    return $builder.ToString()
+}
+
+# Сборка строки аргументов для процесса .NET без потери путей с пробелами и спецсимволами
 function ConvertTo-ProcessArguments {
     param([string[]]$Arguments)
 
     $parts = foreach ($arg in $Arguments) {
-        $value = [string]$arg
-        if ($value -eq '') { '""' }
-        elseif ($value -match '[\s"]') { '"' + ($value -replace '"', '\"') + '"' }
-        else { $value }
+        ConvertTo-ProcessArgument ([string]$arg)
     }
     return ($parts -join ' ')
+}
+
+# Завершение процесса вместе со всеми дочерними процессами
+function Stop-ProcessTree {
+    param([System.Diagnostics.Process]$Process)
+
+    if ($null -eq $Process) { return }
+
+    $processId = 0
+    try { $processId = $Process.Id } catch { $processId = 0 }
+
+    # В Windows PowerShell (.NET Framework) нет Process.Kill(entireProcessTree),
+    # поэтому дерево процессов завершается через taskkill /T /F.
+    if ($processId -gt 0 -and $env:OS -eq 'Windows_NT') {
+        $taskkillPath = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+        if (Test-Path -LiteralPath $taskkillPath) {
+            try {
+                $killPsi = New-Object System.Diagnostics.ProcessStartInfo
+                $killPsi.FileName = $taskkillPath
+                $killPsi.Arguments = ("/PID {0} /T /F" -f $processId)
+                $killPsi.UseShellExecute = $false
+                $killPsi.CreateNoWindow = $true
+                $killPsi.RedirectStandardOutput = $true
+                $killPsi.RedirectStandardError = $true
+                $killer = [System.Diagnostics.Process]::Start($killPsi)
+                try { [void]$killer.WaitForExit(5000) } finally {
+                    try { $killer.Dispose() } catch { $null = $_ }
+                }
+            } catch {
+                $null = $_
+            }
+        }
+    }
+
+    try { $Process.Kill() } catch { $null = $_ }
+    try { [void]$Process.WaitForExit(5000) } catch { $null = $_ }
 }
 
 # Запуск внешнего инструмента с UTF-8 выводом и необязательным таймаутом
@@ -77,20 +149,23 @@ function Invoke-Capture {
 
         if (-not $finished) {
             $timedOut = $true
-            try { $proc.Kill() } catch { $null = $_ }
-            try { $proc.WaitForExit(5000) | Out-Null } catch { $null = $_ }
+            Stop-ProcessTree -Process $proc
         } else {
             $proc.WaitForExit()
         }
 
-        try { $text = $stdoutTask.Result } catch { $text = '' }
-        if ($stdoutTask -and -not $stdoutTask.IsCompleted) {
-            try { $stdoutTask.Wait(2000) | Out-Null } catch { $null = $_ }
-            try { $text = $stdoutTask.Result } catch { $text = '' }
+        # Дожидаемся закрытия потоков после завершения процесса или его дерева
+        if ($stdoutTask) {
+            try { [void]$stdoutTask.Wait(2000) } catch { $null = $_ }
+            if ($stdoutTask.IsCompleted) {
+                try { $text = $stdoutTask.Result } catch { $text = '' }
+            }
         }
-        try { $stderrTask.Wait(2000) | Out-Null } catch { $null = $_ }
-        if ($stderrTask -and $stderrTask.IsCompleted) {
-            try { $errorText = $stderrTask.Result } catch { $errorText = '' }
+        if ($stderrTask) {
+            try { [void]$stderrTask.Wait(2000) } catch { $null = $_ }
+            if ($stderrTask.IsCompleted) {
+                try { $errorText = $stderrTask.Result } catch { $errorText = '' }
+            }
         }
 
         # Код -2 означает превышение таймаута, -1 — ошибку запуска
@@ -101,7 +176,7 @@ function Invoke-Capture {
         }
     } catch {
         $text = ''
-        $errorText = ''
+        $errorText = $_.Exception.Message
         $code = -1
     } finally {
         if ($proc) {
@@ -109,7 +184,12 @@ function Invoke-Capture {
         }
     }
 
-    return [pscustomobject]@{ ExitCode = $code; Output = $text; ErrorOutput = $errorText; TimedOut = $timedOut }
+    return [pscustomobject]@{
+        ExitCode      = $code
+        Output        = $text
+        StandardError = $errorText
+        TimedOut      = $timedOut
+    }
 }
 
 # Чтение метаданных через ffprobe
@@ -125,7 +205,12 @@ function Get-MediaProbe {
     )
 
     if ($res.ExitCode -ne 0 -or -not $res.Output) {
-        throw "ffprobe не смог прочитать файл: $File`n$($res.Output)"
+        $details = @()
+        $stderrText = ([string]$res.StandardError).Trim()
+        if ($stderrText) { $details += $stderrText }
+        $stdoutText = ([string]$res.Output).Trim()
+        if ($stdoutText) { $details += $stdoutText }
+        throw ("ffprobe не смог прочитать файл: {0}`n{1}" -f $File, ($details -join "`n"))
     }
 
     return ($res.Output | ConvertFrom-Json)
@@ -279,7 +364,7 @@ function Get-DoviRpuProfile {
 
     # Без dovi_tool fallback невозможен
     if (-not $DoviToolPath) {
-        return [pscustomobject]@{ Profile = $null; Status = 'dovi_tool_missing' }
+        return [pscustomobject]@{ Profile = $null; Status = 'dovi_tool_missing'; ErrorText = '' }
     }
 
     # Извлекаем первый RPU во временный файл
@@ -289,28 +374,35 @@ function Get-DoviRpuProfile {
             'extract-rpu', '-l', '1', '-i', $File, '-o', $rpu
         ) -TimeoutSeconds $TimeoutSeconds
         if ($extract.TimedOut) {
-            return [pscustomobject]@{ Profile = $null; Status = 'timeout' }
+            return [pscustomobject]@{ Profile = $null; Status = 'timeout'; ErrorText = ([string]$extract.StandardError).Trim() }
         }
         if ($extract.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $rpu)) {
             # Отсутствие RPU подтверждается сообщением dovi_tool; прочие ошибки неопределённы
-            $extractText = (([string]$extract.Output) + "`n" + ([string]$extract.ErrorOutput)).Trim()
+            $extractText = (([string]$extract.Output) + "`n" + ([string]$extract.StandardError)).Trim()
             if ($extractText -match 'No RPU was found' -or -not $extractText) {
-                return [pscustomobject]@{ Profile = $null; Status = 'no_rpu' }
+                return [pscustomobject]@{ Profile = $null; Status = 'no_rpu'; ErrorText = $extractText }
             }
-            return [pscustomobject]@{ Profile = $null; Status = 'error' }
+            $errorText = ([string]$extract.StandardError).Trim()
+            if (-not $errorText) { $errorText = $extractText }
+            return [pscustomobject]@{ Profile = $null; Status = 'error'; ErrorText = $errorText }
         }
 
         # Читаем JSON-описание RPU и извлекаем профиль
         $info = Invoke-Capture -Exe $DoviToolPath -Arguments @('info', '-f', '0', '-i', $rpu) -TimeoutSeconds $TimeoutSeconds
         if ($info.TimedOut) {
-            return [pscustomobject]@{ Profile = $null; Status = 'timeout' }
+            return [pscustomobject]@{ Profile = $null; Status = 'timeout'; ErrorText = ([string]$info.StandardError).Trim() }
         }
 
         $dvProfile = ConvertFrom-DoviInfoJson $info.Output
         if ($null -ne $dvProfile) {
-            return [pscustomobject]@{ Profile = $dvProfile; Status = 'found' }
+            return [pscustomobject]@{ Profile = $dvProfile; Status = 'found'; ErrorText = '' }
         }
-        return [pscustomobject]@{ Profile = $null; Status = 'parse_failed' }
+        $infoError = ([string]$info.StandardError).Trim()
+        if (-not $infoError) {
+            $infoError = ([string]$info.Output).Trim()
+            if ($infoError -and $infoError.Length -gt 200) { $infoError = $infoError.Substring(0, 200) }
+        }
+        return [pscustomobject]@{ Profile = $null; Status = 'parse_failed'; ErrorText = $infoError }
     } finally {
         if (Test-Path -LiteralPath $rpu) {
             Remove-Item -LiteralPath $rpu -Force -ErrorAction SilentlyContinue
@@ -362,6 +454,7 @@ function Get-DvInfo {
             FallbackStatus  = ''
             DetectionStatus = 'found'
             CheckIncomplete = $false
+            ErrorText       = ''
         }
     }
 
@@ -384,11 +477,13 @@ function Get-DvInfo {
             FallbackStatus  = 'not_applicable'
             DetectionStatus = 'found'
             CheckIncomplete = $false
+            ErrorText       = ''
         }
     }
 
     # Fallback-определение профиля по первому RPU
     $fallbackStatus = ''
+    $fallbackError = ''
     $checkIncomplete = $false
 
     if ($NoDoviTool) {
@@ -401,6 +496,7 @@ function Get-DvInfo {
         $rpuResult = Get-DoviRpuProfile -File $File -DoviToolPath $DoviToolPath -TimeoutSeconds $DoviTimeoutSeconds
         if ($rpuResult.Status -eq 'timeout') {
             $fallbackStatus = 'timeout'
+            $fallbackError = [string]$rpuResult.ErrorText
             $checkIncomplete = $true
         } elseif ($rpuResult.Status -eq 'found') {
             $dvProfile = [int]$rpuResult.Profile
@@ -421,9 +517,11 @@ function Get-DvInfo {
                 FallbackStatus  = 'found'
                 DetectionStatus = 'found'
                 CheckIncomplete = $false
+                ErrorText       = ''
             }
         } else {
             $fallbackStatus = $rpuResult.Status
+            $fallbackError = [string]$rpuResult.ErrorText
         }
     }
 
@@ -444,11 +542,14 @@ function Get-DvInfo {
 
     # Формирование результата без подтверждённого Dolby Vision
     $source = '—'
+    $errorDetail = ($fallbackError -replace '\r?\n', ' ').Trim()
     if ($fallbackStatus -eq 'timeout') { $source = 'dovi_tool (таймаут)' }
     elseif ($fallbackStatus -eq 'disabled') { $source = '— (dovi_tool отключён)' }
     elseif ($fallbackStatus -eq 'dovi_tool_missing') { $source = '— (dovi_tool не найден)' }
-    elseif ($fallbackStatus -eq 'parse_failed' -or $fallbackStatus -eq 'error') { $source = 'dovi_tool (ошибка определения)' }
-    elseif ($fallbackStatus -eq 'no_rpu') { $source = 'dovi_tool (RPU не найден)' }
+    elseif ($fallbackStatus -eq 'parse_failed' -or $fallbackStatus -eq 'error') {
+        $source = 'dovi_tool (ошибка определения)'
+        if ($errorDetail) { $source += ': ' + $errorDetail }
+    } elseif ($fallbackStatus -eq 'no_rpu') { $source = 'dovi_tool (RPU не найден)' }
 
     return [pscustomobject]@{
         HasDv           = $false
@@ -467,5 +568,6 @@ function Get-DvInfo {
         FallbackStatus  = $fallbackStatus
         DetectionStatus = $detectionStatus
         CheckIncomplete = $checkIncomplete
+        ErrorText       = $errorDetail
     }
 }
