@@ -80,8 +80,10 @@
     Перед извлечением HEVC проверяется, что на диске хватает места под source.hevc и p81.hevc.
 
 .PARAMETER CleanTemp
-    Удалить все осиротевшие каталоги .dovi_tmp_* в папках временных файлов до начала
-    конвертации, включая свежие. Без флага автоматически удаляются только каталоги
+    Удалить все осиротевшие каталоги .dovi_tmp_* в целевых папках и папках временных
+    файлов до начала конвертации, включая свежие. Поиск выполняется рекурсивно, без
+    обхода символических ссылок и junction; активные каталоги других запусков
+    защищены маркером с PID. Без флага автоматически удаляются только каталоги
     старше 24 часов.
 
 .PARAMETER SelfCheck
@@ -775,7 +777,62 @@ function Assert-FreeSpace {
     }
 }
 
-# Очистка осиротевших временных каталогов .dovi_tmp_*
+# Признак reparse point (символическая ссылка, junction и т. п.)
+function Test-ReparsePoint {
+    param([System.IO.FileSystemInfo]$Item)
+
+    if ($null -eq $Item) { return $false }
+    return (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+}
+
+# Маркер активного временного каталога: PID и время старта владеющего процесса
+function Set-TempDirMarker {
+    param([string]$Path)
+
+    $startTicks = [System.Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime().Ticks
+    $content = ("{0} {1}" -f $PID, $startTicks)
+    Set-Content -LiteralPath (Join-Path $Path '.dovi_active') -Value $content -Encoding ASCII -ErrorAction Stop
+}
+
+# Проверка, что временный каталог принадлежит ещё работающему процессу
+function Test-ActiveTempDir {
+    param([string]$Path)
+
+    $marker = Join-Path $Path '.dovi_active'
+    if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { return $false }
+
+    try {
+        $text = (Get-Content -LiteralPath $marker -Raw -ErrorAction Stop)
+    } catch {
+        return $false
+    }
+    if (-not $text) { return $false }
+
+    $parts = @(([string]$text).Trim() -split '\s+')
+    if ($parts.Count -lt 2) { return $false }
+
+    $ownerProcessId = 0
+    $ownerStartTicks = [long]0
+    if (-not [int]::TryParse($parts[0], [ref]$ownerProcessId) -or $ownerProcessId -le 0) { return $false }
+    if (-not [long]::TryParse($parts[1], [ref]$ownerStartTicks) -or $ownerStartTicks -le 0) { return $false }
+
+    try {
+        $owner = Get-Process -Id $ownerProcessId -ErrorAction Stop
+    } catch {
+        return $false
+    }
+
+    try {
+        # PID мог быть переиспользован другим процессом: сверяем время старта
+        $actualTicks = $owner.StartTime.ToUniversalTime().Ticks
+        return ($actualTicks -eq $ownerStartTicks)
+    } catch {
+        # Процесс ещё жив, но его время старта недоступно — не рискуем удалять
+        return $true
+    }
+}
+
+# Очистка осиротевших временных каталогов .dovi_tmp_* (рекурсивно, без reparse points)
 function Remove-OrphanedTempDirs {
     param(
         [string[]]$Roots,
@@ -785,6 +842,7 @@ function Remove-OrphanedTempDirs {
 
     $removed = 0
     $seen = @{}
+    $seenDirs = @{}
     $threshold = (Get-Date).AddHours(-$MinAgeHours)
 
     foreach ($root in $Roots) {
@@ -795,14 +853,35 @@ function Remove-OrphanedTempDirs {
         if ($seen.ContainsKey($key)) { continue }
         $seen[$key] = $true
 
-        try {
-            $dirs = @(Get-ChildItem -LiteralPath $resolvedRoot -Directory -Force -ErrorAction Stop |
-                Where-Object { $_.Name -like '.dovi_tmp_*' })
-        } catch {
-            continue
+        $stack = New-Object System.Collections.Stack
+        $stack.Push((Get-Item -LiteralPath $resolvedRoot -Force))
+        $dirs = New-Object System.Collections.ArrayList
+
+        # Обходим дерево вручную, чтобы не заходить в символические ссылки и junction
+        while ($stack.Count -gt 0) {
+            $current = $stack.Pop()
+            try {
+                $children = @(Get-ChildItem -LiteralPath $current.FullName -Directory -Force -ErrorAction Stop)
+            } catch {
+                continue
+            }
+
+            foreach ($child in $children) {
+                if (Test-ReparsePoint -Item $child) { continue }
+                if ($child.Name -like '.dovi_tmp_*') {
+                    [void]$dirs.Add($child)
+                    continue
+                }
+                $stack.Push($child)
+            }
         }
 
         foreach ($dir in $dirs) {
+            $dirKey = $dir.FullName.ToLowerInvariant()
+            if ($seenDirs.ContainsKey($dirKey)) { continue }
+            $seenDirs[$dirKey] = $true
+
+            if (Test-ActiveTempDir -Path $dir.FullName) { continue }
             if (-not $Force -and $dir.LastWriteTime -gt $threshold) { continue }
             try {
                 Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop
@@ -1376,6 +1455,7 @@ function Convert-OneFile {
 
                 $tempDirCreated = $tempDirPath
                 New-Item -ItemType Directory -Path $tempDirCreated -Force | Out-Null
+                Set-TempDirMarker -Path $tempDirCreated
             }
 
             $hevcIn  = Join-Path $tempDirPath 'source.hevc'
