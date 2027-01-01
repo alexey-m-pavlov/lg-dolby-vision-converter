@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Добавлено
+
+- BAT-обёртки `Convert-DV.bat` и `Get-DV.bat`: общая обёртка `scripts/Invoke-DVBatchWrapper.ps1` разбирает пути и параметры, поддерживает пути со спецсимволами (`&`, `%`, `!`, `^`, скобки), не дублирует `-Recurse` при явной передаче (в аргументах или `DV_EXTRA_ARGS`), а переменная `DV_NO_PAUSE` отключает паузу в конце для автоматизации.
+
 ### Исправлено
 
 - Общий модуль и конвертер (`Common.psm1`, `Convert-DolbyVisionMp4.ps1`): `Invoke-Capture` возвращает `StandardError`, ошибки `ffprobe` и `dovi_tool` включают stderr, а при таймауте завершается всё дерево процессов; `Invoke-Native` добавляет последние строки stderr в текст исключения даже при `-Quiet` без лога.

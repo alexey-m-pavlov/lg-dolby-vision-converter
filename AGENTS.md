@@ -14,9 +14,10 @@
 - `docs/RESEARCH.md` — технические изыскания: профили Dolby Vision, возможности LG, флаги FFmpeg, `dovi_tool`, аудио, субтитры и ограничения.
 - `scripts/Common.psm1` — общий модуль helper-функций (поиск инструментов, запуск нативных команд, чтение ffprobe, определение Dolby Vision), подключаемый из обоих скриптов.
 - `scripts/Convert-DolbyVisionMp4.ps1` — основной конвертер (PowerShell 5.1+).
-- `scripts/Convert-DV.bat` — drag-and-drop обёртка конвертера: несколько файлов/папок, автоматический `-Recurse` для папок, дополнительные параметры через командную строку или `DV_EXTRA_ARGS`.
+- `scripts/Convert-DV.bat` — drag-and-drop обёртка конвертера: несколько файлов/папок, автоматический `-Recurse` для папок, дополнительные параметры через командную строку или `DV_EXTRA_ARGS`, `DV_NO_PAUSE` для отключения паузы.
 - `scripts/Get-DolbyVisionInfo.ps1` — read-only инспектор DV/аудио/субтитров (текст и JSON).
-- `scripts/Get-DV.bat` — drag-and-drop обёртка инспектора: несколько файлов/папок, автоматический `-Recurse` для папок, дополнительные параметры через командную строку или `DV_EXTRA_ARGS`.
+- `scripts/Get-DV.bat` — drag-and-drop обёртка инспектора: несколько файлов/папок, автоматический `-Recurse` для папок, дополнительные параметры через командную строку или `DV_EXTRA_ARGS`, `DV_NO_PAUSE` для отключения паузы.
+- `scripts/Invoke-DVBatchWrapper.ps1` — общая обёртка BAT-файлов: разбор путей и параметров, поддержка спецсимволов, добавление `-Recurse` без дублирования.
 - `tests/Run-AllTests.ps1` — запуск всех тестов одной командой.
 - `tests/Test-ConvertHelpers.ps1` — тесты вспомогательных функций конвертера (место на диске, очистка `.dovi_tmp_*`, VFR, preflight и разбор версий).
 - `tests/Test-InspectorHelpers.ps1` — тесты вспомогательных функций инспектора.

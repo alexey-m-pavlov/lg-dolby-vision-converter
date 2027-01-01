@@ -66,7 +66,8 @@
 `scripts\Convert-DV.bat` и `scripts\Get-DV.bat` поддерживают перетаскивание:
 
 - нескольких файлов за один запуск — обрабатываются все перетащенные файлы;
-- папок — для них автоматически передаётся `-Recurse`, поэтому вложенные папки тоже обходятся.
+- папок — для них автоматически передаётся `-Recurse`, поэтому вложенные папки тоже обходятся; если `-Recurse` уже указан среди аргументов или в `DV_EXTRA_ARGS`, повторно он не добавляется;
+- путей со спецсимволами (`&`, `%`, `!`, `^`, скобки) — аргументы передаются в общий `scripts\Invoke-DVBatchWrapper.ps1` без потери символов.
 
 Дополнительные параметры PowerShell-скриптов можно передать после путей:
 
@@ -86,6 +87,14 @@ scripts\Get-DV.bat "D:\Movies\movie.mkv" "D:\Movies\movie2.mkv"
 ```
 
 `Convert-DV.bat` больше не добавляет `-Force` автоматически: существующие результаты пропускаются, а перезапись выполняется только при явной передаче `-Force` (аргументом или через `DV_EXTRA_ARGS`).
+
+Для автоматизации и запуска из других скриптов окно не должно ждать нажатия клавиши: задайте непустую переменную окружения `DV_NO_PAUSE`:
+
+```bat
+set DV_NO_PAUSE=1
+scripts\Convert-DV.bat "D:\Movies\movie.mkv" -OutDir "D:\Movies_DV" -Audio Copy
+scripts\Get-DV.bat "D:\Movies\movie.mkv" -Json -NoDoviTool
+```
 
 ## Поддерживаемые профили Dolby Vision
 
@@ -349,7 +358,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-InspectorHe
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMedia.ps1
 ```
 
-`Test-SyntheticMedia.ps1` сам создаёт через `ffmpeg lavfi` временные MKV с несколькими аудиодорожками и текстовыми субтитрами и проверяет: конвертацию совместимого и несовместимого аудио, перенос субтитров, файл без Dolby Vision, `-DryRun`, `-AudioTracks`, JSON-вывод инспектора, пути с пробелами и кириллицей, неверные ID и ошибки чтения, обработку нескольких файлов и папок с `-Recurse`, логирование через `-LogDir`/`-LogPath` (включая сохранение команды и вывода при ошибке), режимы `-Quiet`/`-Verbose` и этапы обработки, а также запуск `Convert-DV.bat` и `Get-DV.bat` через `cmd.exe` с несколькими файлами, папками, `DV_EXTRA_ARGS` и без автоматического `-Force`. DV-сценарии Profile 7/8 проверяются через моки `ffprobe`, `dovi_tool` и `ffmpeg` из `tests/mocks/`. Временные файлы удаляются автоматически; сгенерированные медиафайлы в репозиторий не коммитятся.
+`Test-SyntheticMedia.ps1` сам создаёт через `ffmpeg lavfi` временные MKV с несколькими аудиодорожками и текстовыми субтитрами и проверяет: конвертацию совместимого и несовместимого аудио, перенос субтитров, файл без Dolby Vision, `-DryRun`, `-AudioTracks`, JSON-вывод инспектора, пути с пробелами и кириллицей, неверные ID и ошибки чтения, обработку нескольких файлов и папок с `-Recurse`, логирование через `-LogDir`/`-LogPath` (включая сохранение команды и вывода при ошибке), режимы `-Quiet`/`-Verbose` и этапы обработки, а также запуск `Convert-DV.bat` и `Get-DV.bat` через `cmd.exe` с несколькими файлами, папками, `DV_EXTRA_ARGS`, путями со спецсимволами, явным `-Recurse` без дублирования, `DV_NO_PAUSE` и без автоматического `-Force`. DV-сценарии Profile 7/8 проверяются через моки `ffprobe`, `dovi_tool` и `ffmpeg` из `tests/mocks/`. Временные файлы удаляются автоматически; сгенерированные медиафайлы в репозиторий не коммитятся.
 
 `Test-FileEncodings.ps1` проверяет, что все `.ps1` и `.psm1` сохранены в UTF-8 with BOM с переводами строк CRLF, а `.bat` и `.cmd` — в ASCII с CRLF:
 
@@ -413,7 +422,8 @@ Workflow имеет явные минимальные права (`permissions: 
 │   ├── Convert-DolbyVisionMp4.ps1
 │   ├── Convert-DV.bat
 │   ├── Get-DolbyVisionInfo.ps1
-│   └── Get-DV.bat
+│   ├── Get-DV.bat
+│   └── Invoke-DVBatchWrapper.ps1
 └── tests/
     ├── Run-AllTests.ps1
     ├── Test-ConvertHelpers.ps1
