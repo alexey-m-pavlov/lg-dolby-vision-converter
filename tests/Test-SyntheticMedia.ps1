@@ -828,6 +828,93 @@ try {
         }
     }
 
+    Test-Case 'P7ToP81 без dovi_tool: ошибка до создания каталогов и извлечения HEVC' {
+        $workDir = Join-Path $script:TempRoot 'out_dv_p7_no_dovi'
+        $outDir = Join-Path $workDir 'out'
+        $tempDir = Join-Path $workDir 'temp'
+        $ffmpegLog = Join-Path $script:TempRoot 'ffmpeg_p7_no_dovi.log'
+        $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
+        $isolatedPath = @(
+            (Join-Path $script:MockRoot 'ffmpeg'),
+            (Join-Path $script:MockRoot 'ffprobe')
+        ) -join ';'
+        $envMap = @{
+            'PATH'                           = $isolatedPath
+            'GR_TEST_REAL_FFMPEG'            = $script:RealFfmpeg
+            'GR_TEST_REAL_FFPROBE'           = $script:RealFfprobe
+            'GR_TEST_FFPROBE_INPUT_FILE'     = $inputFull
+            'GR_TEST_FFPROBE_INPUT_PROFILE'  = '7'
+            'GR_TEST_FFPROBE_OUTPUT_PROFILE' = '8'
+            'GR_TEST_FFMPEG_LOG'             = $ffmpegLog
+        }
+        $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+            '-Path', $multiMkv, '-OutDir', $outDir, '-TempDir', $tempDir, '-Mode', 'P7ToP81'
+        ) -Environment $envMap
+        Assert-True ($res.ExitCode -ne 0) 'P7ToP81 без dovi_tool должен давать ошибку'
+        Assert-Match $res.Output 'dovi_tool' 'ошибка должна упоминать dovi_tool'
+        Assert-Match $res.Output 'Profile 7' 'ошибка должна упоминать Profile 7'
+        Assert-True (-not (Test-Path -LiteralPath $outDir)) 'OutDir не должен создаваться'
+        Assert-True (-not (Test-Path -LiteralPath $tempDir)) 'TempDir не должен создаваться'
+        if (Test-Path -LiteralPath $ffmpegLog) {
+            $logText = Get-Content -LiteralPath $ffmpegLog -Raw
+            Assert-True ($logText -notmatch 'source\.hevc') 'извлечение HEVC не должно запускаться'
+            Assert-True ($logText -notmatch '\.dovi_tmp_') 'временный каталог не должен создаваться'
+        }
+    }
+
+    Test-Case 'P7ToP81 с Profile 5/8: ошибка без создания каталогов' {
+        $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
+        $mockDirs = @(
+            (Join-Path $script:MockRoot 'ffprobe'),
+            (Join-Path $script:MockRoot 'dovi_tool')
+        )
+        foreach ($profile in @('5', '8')) {
+            $outDir = Join-Path $script:TempRoot ('out_dv_p7_mode_p' + $profile)
+            $tempDir = Join-Path $script:TempRoot ('temp_dv_p7_mode_p' + $profile)
+            $envMap = @{
+                'GR_TEST_REAL_FFPROBE'           = $script:RealFfprobe
+                'GR_TEST_FFPROBE_INPUT_FILE'     = $inputFull
+                'GR_TEST_FFPROBE_INPUT_PROFILE'  = $profile
+                'GR_TEST_FFPROBE_OUTPUT_PROFILE' = $profile
+            }
+            $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+                '-Path', $multiMkv, '-OutDir', $outDir, '-TempDir', $tempDir, '-Mode', 'P7ToP81'
+            ) -MockDirs $mockDirs -Environment $envMap
+            Assert-True ($res.ExitCode -ne 0) ("P7ToP81 с Profile {0} должен давать ошибку" -f $profile)
+            Assert-Match $res.Output 'P7ToP81 требует Dolby Vision Profile 7' ("сообщение о неверном профиле ({0})" -f $profile)
+            Assert-Match $res.Output ("Profile {0}" -f $profile) ("ошибка называет обнаруженный профиль ({0})" -f $profile)
+            Assert-True (-not (Test-Path -LiteralPath $outDir)) ("OutDir не должен создаваться (Profile {0})" -f $profile)
+            Assert-True (-not (Test-Path -LiteralPath $tempDir)) ("TempDir не должен создаваться (Profile {0})" -f $profile)
+        }
+    }
+
+    Test-Case 'Существующий выходной файл не скрывает несовместимость режима с профилем' {
+        $inputFull = (Get-Item -LiteralPath $multiMkv).FullName
+        $mockDirs = @(
+            (Join-Path $script:MockRoot 'ffprobe'),
+            (Join-Path $script:MockRoot 'dovi_tool')
+        )
+        foreach ($profile in @('5', '8')) {
+            $outDir = Join-Path $script:TempRoot ('out_existing_wrong_mode_p' + $profile)
+            New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+            $existingOut = Join-Path $outDir 'multi_dv.mp4'
+            Set-Content -LiteralPath $existingOut -Value 'sentinel' -Encoding Ascii
+            $envMap = @{
+                'GR_TEST_REAL_FFPROBE'           = $script:RealFfprobe
+                'GR_TEST_FFPROBE_INPUT_FILE'     = $inputFull
+                'GR_TEST_FFPROBE_INPUT_PROFILE'  = $profile
+                'GR_TEST_FFPROBE_OUTPUT_PROFILE' = $profile
+            }
+            $res = Invoke-ScriptCapture -ScriptPath $script:ConverterPath -Arguments @(
+                '-Path', $multiMkv, '-OutDir', $outDir, '-Mode', 'P7ToP81'
+            ) -MockDirs $mockDirs -Environment $envMap
+            Assert-True ($res.ExitCode -ne 0) ("несовместимый режим с Profile {0} должен давать ошибку" -f $profile)
+            Assert-Match $res.Output 'P7ToP81 требует Dolby Vision Profile 7' ("ошибка режима при существующем файле ({0})" -f $profile)
+            Assert-True ($res.Output -notmatch 'Пропуск \(уже есть\)') ("не должно быть пропуска существующего файла ({0})" -f $profile)
+            Assert-Equal 'sentinel' ((Get-Content -LiteralPath $existingOut -Raw).Trim()) ("существующий файл не должен меняться ({0})" -f $profile)
+        }
+    }
+
     Test-Case 'DV Profile 7: dovi_tool, dovi_rpu bsf и очистка временных файлов' {
         $outDir = Join-Path $script:TempRoot 'out_dv_p7'
         $inputFull = (Get-Item -LiteralPath $multiMkv).FullName

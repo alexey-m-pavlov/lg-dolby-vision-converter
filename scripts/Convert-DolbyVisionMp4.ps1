@@ -844,6 +844,21 @@ function Test-VfrVideo {
     return (([Math]::Abs($avg - $r) / $r) -gt 0.005)
 }
 
+# Текст профиля Dolby Vision для сводки и сообщений об ошибках
+function Get-DvProfileText {
+    param($DvInfo, [bool]$CheckIncomplete = $false, [string]$DetectionStatus = '')
+
+    if ($DvInfo -and $DvInfo.HasDv) {
+        if ($null -eq $DvInfo.Profile) { return 'не определён' }
+        if ($DvInfo.PSObject.Properties['ProfileLabel'] -and $DvInfo.ProfileLabel) {
+            return "Profile $($DvInfo.ProfileLabel)"
+        }
+        return "Profile $($DvInfo.Profile)"
+    }
+    if ($CheckIncomplete) { return "не проверено ($DetectionStatus)" }
+    return 'нет'
+}
+
 # Проверка, что профиль Dolby Vision поддерживается LG и допустим в выбранном режиме
 function Assert-LgDvProfileSupported {
     param($DvInfo, [string]$Mode = '')
@@ -872,6 +887,37 @@ function Assert-LgDvProfileSupported {
         [string]$DvInfo.Profile
     }
     throw ("Dolby Vision Profile {0} не поддерживается LG; поддерживаемые LG профили: {1}. Рекомендация: используйте исходник с Profile 5 или 8.x либо выполните преобразование профиля отдельными инструментами и повторите обработку." -f $label, $supportedText)
+}
+
+# Проверка требований режима к профилю DV и наличия dovi_tool до любых побочных действий
+function Assert-ModeRequirements {
+    param(
+        $DvInfo,
+        [string]$Mode,
+        [string]$DoviToolPath,
+        [string]$ProfileText = ''
+    )
+
+    if (-not $ProfileText) {
+        $ProfileText = Get-DvProfileText -DvInfo $DvInfo
+    }
+
+    Assert-LgDvProfileSupported -DvInfo $DvInfo -Mode $Mode
+
+    $hasDv = ($null -ne $DvInfo) -and [bool]$DvInfo.HasDv
+    $dvProfile = if ($hasDv) { $DvInfo.Profile } else { $null }
+
+    if ($Mode -eq 'P7ToP81' -and (-not $hasDv -or $dvProfile -ne 7)) {
+        throw "Режим P7ToP81 требует Dolby Vision Profile 7, обнаружен: $ProfileText."
+    }
+
+    # Преобразование P7 -> P8.1 невозможно без dovi_tool
+    $willConvert = $hasDv -and ($dvProfile -eq 7) -and ($Mode -eq 'Auto' -or $Mode -eq 'P7ToP81')
+    if ($willConvert -and -not $DoviToolPath) {
+        throw 'Для преобразования Dolby Vision Profile 7 в Profile 8.1 нужен dovi_tool.exe: положите его рядом со скриптом или добавьте в PATH.'
+    }
+
+    return $willConvert
 }
 
 # Пост-проверка выходного MP4 по данным ffprobe
@@ -999,7 +1045,6 @@ function Convert-OneFile {
     $formatName = if ($probe.format) { [string]$probe.format.format_name } else { '' }
     $dvInfo = Get-DvInfo -Video $video -File $File.FullName `
         -FormatName $formatName -DoviToolPath $script:DoviTool
-    Assert-LgDvProfileSupported -DvInfo $dvInfo -Mode $Mode
     $dvProfile = $dvInfo.Profile
 
     # Неполная проверка DV не позволяет считать файл гарантированно не-DV
@@ -1012,6 +1057,12 @@ function Convert-OneFile {
         $dvDetectionStatus = 'found'
     }
     $dvCheckIncomplete = ($dvInfo.PSObject.Properties['CheckIncomplete'] -and [bool]$dvInfo.CheckIncomplete)
+
+    # Требования режима проверяем до пропуска существующего файла и создания каталогов
+    $profText = Get-DvProfileText -DvInfo $dvInfo -CheckIncomplete $dvCheckIncomplete -DetectionStatus $dvDetectionStatus
+    $willConvert = Assert-ModeRequirements -DvInfo $dvInfo -Mode $Mode `
+        -DoviToolPath $script:DoviTool -ProfileText $profText
+
     if (-not $dvInfo.HasDv -and $dvCheckIncomplete) {
         $dvCheckMessage = switch ($dvDetectionStatus) {
             'disabled' { 'Наличие Dolby Vision не проверено: проверка через dovi_tool отключена; файл обрабатывается как обычный HEVC.' }
@@ -1156,19 +1207,6 @@ function Convert-OneFile {
     }
 
     # Сводка по выбранным дорожкам
-    $profText = if ($dvInfo.HasDv) {
-        if ($null -eq $dvProfile) {
-            'не определён'
-        } elseif ($dvInfo.ProfileLabel) {
-            "Profile $($dvInfo.ProfileLabel)"
-        } else {
-            "Profile $dvProfile"
-        }
-    } elseif ($dvCheckIncomplete) {
-        "не проверено ($dvDetectionStatus)"
-    } else {
-        'нет'
-    }
     $audioText = if ($audioStreams.Count -gt 0) {
         ($audioStreams | ForEach-Object {
             "ID $($_.index): $($_.codec_name), $($_.channels) ch"
@@ -1197,21 +1235,6 @@ function Convert-OneFile {
         $unsupportedMessage = ("Субтитры, несовместимые с MP4, пропущены: {0}." -f $unsupportedSubtitleText)
         Write-LogLine ("Предупреждение: " + $unsupportedMessage)
         Write-Warning $unsupportedMessage
-    }
-
-    # Нужна ли конвертация Profile 7 -> 8.1
-    $willConvert = $false
-
-    if ($Mode -eq 'P7ToP81') {
-        if ($dvProfile -ne 7) {
-            throw "Режим P7ToP81 требует Dolby Vision Profile 7, обнаружен: $profText."
-        }
-        $willConvert = $true
-    } elseif ($Mode -eq 'Auto' -and $dvProfile -eq 7) {
-        if (-not $script:DoviTool) {
-            throw 'Обнаружен Dolby Vision Profile 7, но рядом со скриптом нет dovi_tool.exe (или его нет в PATH).'
-        }
-        $willConvert = $true
     }
 
     if ($willConvert) {

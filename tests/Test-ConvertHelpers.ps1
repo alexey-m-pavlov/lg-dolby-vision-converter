@@ -132,6 +132,35 @@ Test-Case 'Assert-LgDvProfileSupported отклоняет неподдержив
     }
 }
 
+Test-Case 'Get-DvProfileText и Assert-ModeRequirements проверяют режим, профиль и dovi_tool' {
+    $p5 = [pscustomobject]@{ HasDv = $true; Profile = 5; ProfileLabel = '5' }
+    $p7 = [pscustomobject]@{ HasDv = $true; Profile = 7; ProfileLabel = '7' }
+    $noDv = [pscustomobject]@{ HasDv = $false; Profile = $null; ProfileLabel = $null }
+    $incomplete = [pscustomobject]@{ HasDv = $false; Profile = $null; ProfileLabel = $null }
+
+    Assert-Equal 'Profile 7' (Get-DvProfileText -DvInfo $p7) 'текст профиля 7'
+    Assert-Equal 'не проверено (tool_missing)' (Get-DvProfileText -DvInfo $incomplete -CheckIncomplete $true -DetectionStatus 'tool_missing') 'текст неполной проверки'
+    Assert-Equal 'нет' (Get-DvProfileText -DvInfo $noDv) 'текст отсутствия DV'
+
+    Assert-Equal $true (Assert-ModeRequirements -DvInfo $p7 -Mode 'P7ToP81' -DoviToolPath 'C:\dovi_tool.exe') 'P7ToP81 для Profile 7 с dovi_tool'
+    Assert-Equal $true (Assert-ModeRequirements -DvInfo $p7 -Mode 'Auto' -DoviToolPath 'C:\dovi_tool.exe') 'Auto для Profile 7 с dovi_tool'
+    Assert-Equal $false (Assert-ModeRequirements -DvInfo $p5 -Mode 'Auto' -DoviToolPath '') 'Auto для Profile 5 без dovi_tool'
+    Assert-Equal $false (Assert-ModeRequirements -DvInfo $noDv -Mode 'Auto' -DoviToolPath '') 'Auto без DV'
+
+    Assert-Throws -Message 'P7ToP81 с Profile 5' -Pattern 'P7ToP81.*Profile 7.*Profile 5' -Body {
+        Assert-ModeRequirements -DvInfo $p5 -Mode 'P7ToP81' -DoviToolPath 'C:\dovi_tool.exe'
+    }
+    Assert-Throws -Message 'P7ToP81 без DV' -Pattern 'P7ToP81.*Profile 7.*нет' -Body {
+        Assert-ModeRequirements -DvInfo $noDv -Mode 'P7ToP81' -DoviToolPath 'C:\dovi_tool.exe'
+    }
+    Assert-Throws -Message 'P7ToP81 без dovi_tool' -Pattern 'Profile 7.*dovi_tool' -Body {
+        Assert-ModeRequirements -DvInfo $p7 -Mode 'P7ToP81' -DoviToolPath ''
+    }
+    Assert-Throws -Message 'Auto с Profile 7 без dovi_tool' -Pattern 'Profile 7.*dovi_tool' -Body {
+        Assert-ModeRequirements -DvInfo $p7 -Mode 'Auto' -DoviToolPath ''
+    }
+}
+
 Test-Case 'Format-ByteSize форматирует GiB' {
     Assert-Equal '1.50 GiB' (Format-ByteSize ([int64](1.5GB))) 'размер в GiB'
 }
