@@ -10,10 +10,62 @@ function ConvertFrom-MockCommandLine {
 
     $result = @()
     if (-not $Line) { return $result }
-    $regex = [regex]'"([^"]*)"|(\S+)'
-    foreach ($match in $regex.Matches($Line)) {
-        if ($match.Groups[1].Success) { $result += $match.Groups[1].Value }
-        else { $result += $match.Groups[2].Value }
+    $current = New-Object System.Text.StringBuilder
+    $inQuotes = $false
+    $hasToken = $false
+    $i = 0
+    while ($i -lt $Line.Length) {
+        $ch = $Line[$i]
+        if ($ch -eq '\') {
+            $slashCount = 0
+            while ($i -lt $Line.Length -and $Line[$i] -eq '\') {
+                $slashCount++
+                $i++
+            }
+            if ($i -lt $Line.Length -and $Line[$i] -eq '"') {
+                for ($j = 0; $j -lt [Math]::Floor($slashCount / 2); $j++) {
+                    [void]$current.Append('\')
+                }
+                if ($slashCount % 2 -eq 1) {
+                    [void]$current.Append('"')
+                    $hasToken = $true
+                    $i++
+                }
+                continue
+            }
+            for ($j = 0; $j -lt $slashCount; $j++) {
+                [void]$current.Append('\')
+            }
+            $hasToken = $true
+            continue
+        }
+        if ($ch -eq '"') {
+            if ($inQuotes -and ($i + 1) -lt $Line.Length -and $Line[$i + 1] -eq '"') {
+                [void]$current.Append('"')
+                $i += 2
+                $hasToken = $true
+                continue
+            }
+            $inQuotes = -not $inQuotes
+            $hasToken = $true
+            $i++
+            continue
+        }
+        if ([char]::IsWhiteSpace($ch) -and -not $inQuotes) {
+            if ($hasToken -or $current.Length -gt 0) {
+                $result += $current.ToString()
+                [void]$current.Clear()
+                $hasToken = $false
+            }
+            $i++
+            continue
+        }
+        [void]$current.Append($ch)
+        $hasToken = $true
+        $i++
+    }
+    if ($hasToken -or $current.Length -gt 0) {
+        $result += $current.ToString()
     }
     return $result
 }
