@@ -10,6 +10,14 @@
         PSUseCompatibleCommands = @{
             Enable         = $true
             TargetProfiles = @('win-8_x64_10.0.17763.0_5.1.17763.316_x64_4.0.30319.42000_framework')
+            # Команды Pester поставляются тестовым модулем, а не Windows PowerShell.
+            IgnoreCommands = @(
+                'Describe', 'Context', 'It',
+                'BeforeDiscovery', 'BeforeAll', 'BeforeEach',
+                'AfterAll', 'AfterEach',
+                'Mock', 'Should',
+                'New-PesterConfiguration', 'Invoke-Pester'
+            )
         }
         PSUseCompatibleTypes = @{
             Enable         = $true

@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Изменено
+
+- Тестовый набор переведён на Pester 6.3.0: самодельные `Test-Case`/`Assert-*` заменены на `Describe`/`Context`/`It` и `Should`, тесты разбиты на `tests/*.Tests.ps1` с тегами `Unit`/`Integration`, общие помощники интеграционных тестов вынесены в `tests/TestCommon.psm1`, а `tests/Run-AllTests.ps1` запускает Pester и поддерживает `-Tag`. CI устанавливает зафиксированную версию Pester и проверяет кодировки через `tests/FileEncodings.Tests.ps1`.
+
 ## [1.2.0] - 2027-01-01
 
 ### Добавлено

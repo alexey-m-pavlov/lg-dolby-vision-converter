@@ -20,6 +20,9 @@ jobs:
     name: PowerShell syntax, file formats and tests
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      # Update the pinned version here, in tests/Run-AllTests.ps1 and in README.md together.
+      PESTER_VERSION: '6.3.0'
     defaults:
       run:
         shell: powershell
@@ -93,8 +96,39 @@ jobs:
 
           Write-Host ("PSScriptAnalyzer OK: {0} files checked." -f $files.Count)
 
+      - name: Ensure pinned Pester is available
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $pinnedPesterVersion = $env:PESTER_VERSION
+
+          function Get-PinnedPesterModule {
+            return Get-Module -ListAvailable -Name Pester |
+              Where-Object { $_.Version -eq [version]$pinnedPesterVersion } |
+              Select-Object -First 1
+          }
+
+          $module = Get-PinnedPesterModule
+          if (-not $module) {
+            Write-Host "Pester $pinnedPesterVersion not found, installing from PSGallery..."
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+            Install-Module -Name Pester -RequiredVersion $pinnedPesterVersion -Scope CurrentUser -Force -SkipPublisherCheck
+            $module = Get-PinnedPesterModule
+          }
+          if (-not $module) { throw "Pester $pinnedPesterVersion is not available" }
+          Write-Host ("Pester {0} is available." -f $module.Version)
+
       - name: Check file encodings and line endings
-        run: .\tests\Test-FileEncodings.ps1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module -Name Pester -RequiredVersion $env:PESTER_VERSION -Force
+          $config = New-PesterConfiguration
+          $config.Run.Path = '.\tests\FileEncodings.Tests.ps1'
+          $config.Run.PassThru = $true
+          $config.Output.Verbosity = 'Normal'
+          $result = Invoke-Pester -Configuration $config
+          if ($result.FailedCount -gt 0) { exit 1 }
 
       - name: Ensure pinned FFmpeg 9.x is available
         run: |

@@ -14,6 +14,6 @@ Closes #
 - [ ] Документация (`README.md`, `docs/RESEARCH.md`, `AGENTS.md`) обновлена, если изменилось поведение или ограничения.
 - [ ] Синтаксис `.ps1`/`.psm1` проверен через PowerShell 5.1 Parser.
 - [ ] `PSScriptAnalyzer` не находит замечаний в `scripts` и `tests`.
-- [ ] Проверки кодировок и переводов строк (`tests/Test-FileEncodings.ps1`) проходят.
+- [ ] Проверки кодировок и переводов строк (`tests/FileEncodings.Tests.ps1`) проходят.
 - [ ] Все тесты (`tests/Run-AllTests.ps1`) проходят.
 - [ ] Медиафайлы, логи, временные HEVC и секреты не добавлены в коммиты.

@@ -338,32 +338,39 @@ git config --local rerere.enabled true
 
 Форматирование, отступы и окончания строк заданы в [`.editorconfig`](.editorconfig) и [`.gitattributes`](.gitattributes): `.ps1` — UTF-8 with BOM/CRLF, `.bat` и `.cmd` — ASCII/CRLF, остальные текстовые файлы — UTF-8/LF.
 
-Все тесты запускаются одной командой (Windows PowerShell 5.1+, FFmpeg 9.x в `PATH`):
+Тесты написаны на Pester. Для запуска используется Windows PowerShell 5.1+, зафиксированная версия Pester `6.3.0` и FFmpeg 9.x в `PATH` для интеграционных тестов. Pester устанавливается один раз:
+
+```powershell
+powershell.exe -NoProfile -Command "Install-Module -Name Pester -RequiredVersion 6.3.0 -Scope CurrentUser -Force -SkipPublisherCheck"
+```
+
+Все тесты запускаются одной командой:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-AllTests.ps1
 ```
 
-Отдельные наборы тестов:
+Можно запускать только быстрые юнит-тесты без FFmpeg или отдельный файл Pester:
 
 ```powershell
-# Вспомогательные функции конвертера (проверка места, очистка .dovi_tmp_*, VFR, preflight, версии)
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-ConvertHelpers.ps1
+# Только Unit-тесты (без интеграционных сценариев с FFmpeg)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-AllTests.ps1 -Tag Unit
 
-# Вспомогательные функции инспектора (JSON dovi_tool, таймаут, теги и вердикты MKV/MP4)
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-InspectorHelpers.ps1
-
-# Интеграционные тесты на синтетических медиафайлах
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMedia.ps1
+# Один тестовый файл напрямую через Pester
+powershell.exe -NoProfile -Command "Import-Module Pester -RequiredVersion 6.3.0; Invoke-Pester .\tests\InspectorHelpers.Tests.ps1 -Output Detailed"
 ```
 
-`Test-SyntheticMedia.ps1` сам создаёт через `ffmpeg lavfi` временные MKV с несколькими аудиодорожками и текстовыми субтитрами и проверяет: конвертацию совместимого и несовместимого аудио, перенос субтитров, файл без Dolby Vision, `-DryRun`, `-AudioTracks`, JSON-вывод инспектора, пути с пробелами и кириллицей, неверные ID и ошибки чтения, обработку нескольких файлов и папок с `-Recurse`, логирование через `-LogDir`/`-LogPath` (включая сохранение команды и вывода при ошибке), режимы `-Quiet`/`-Verbose` и этапы обработки, а также запуск `Convert-DV.bat` и `Get-DV.bat` через `cmd.exe` с несколькими файлами, папками, `DV_EXTRA_ARGS`, путями со спецсимволами, явным `-Recurse` без дублирования, `DV_NO_PAUSE` и без автоматического `-Force`. DV-сценарии Profile 7/8 проверяются через моки `ffprobe`, `dovi_tool` и `ffmpeg` из `tests/mocks/`. Временные файлы удаляются автоматически; сгенерированные медиафайлы в репозиторий не коммитятся.
+Тестовые файлы:
 
-`Test-FileEncodings.ps1` проверяет, что все `.ps1` и `.psm1` сохранены в UTF-8 with BOM с переводами строк CRLF, а `.bat` и `.cmd` — в ASCII с CRLF:
+- `tests/ConvertHelpers.Tests.ps1` — вспомогательные функции конвертера (проверка места, очистка `.dovi_tmp_*`, VFR, preflight, версии и логирование);
+- `tests/InspectorHelpers.Tests.ps1` — вспомогательные функции инспектора (JSON `dovi_tool`, таймаут, теги и вердикты MKV/MP4);
+- `tests/SyntheticMedia.Tests.ps1` — интеграционные тесты на синтетических медиафайлах;
+- `tests/FileEncodings.Tests.ps1` — проверка кодировок и переводов строк репозитория;
+- `tests/TestCommon.psm1` — общие помощники интеграционных тестов.
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FileEncodings.ps1
-```
+`SyntheticMedia.Tests.ps1` сам создаёт через `ffmpeg lavfi` временные MKV с несколькими аудиодорожками и текстовыми субтитрами и проверяет: конвертацию совместимого и несовместимого аудио, перенос субтитров, файл без Dolby Vision, `-DryRun`, `-AudioTracks`, JSON-вывод инспектора, пути с пробелами и кириллицей, неверные ID и ошибки чтения, обработку нескольких файлов и папок с `-Recurse`, логирование через `-LogDir`/`-LogPath` (включая сохранение команды и вывода при ошибке), режимы `-Quiet`/`-Verbose` и этапы обработки, а также запуск `Convert-DV.bat` и `Get-DV.bat` через `cmd.exe` с несколькими файлами, папками, `DV_EXTRA_ARGS`, путями со спецсимволами, явным `-Recurse` без дублирования, `DV_NO_PAUSE` и без автоматического `-Force`. DV-сценарии Profile 7/8 проверяются через моки `ffprobe`, `dovi_tool` и `ffmpeg` из `tests/mocks/`. Временные файлы удаляются автоматически; сгенерированные медиафайлы в репозиторий не коммитятся.
+
+`FileEncodings.Tests.ps1` проверяет, что все `.ps1` и `.psm1` сохранены в UTF-8 with BOM с переводами строк CRLF, а `.bat` и `.cmd` — в ASCII с CRLF.
 
 Статический анализ PowerShell-скриптов выполняется через `PSScriptAnalyzer` с настройками из [`PSScriptAnalyzerSettings.psd1`](PSScriptAnalyzerSettings.psd1): проверяется совместимость с Windows PowerShell 5.1, а часть стилевых правил исключена с комментариями в файле настроек. В CI используется зафиксированная версия `PSScriptAnalyzer` `1.25.0`:
 
@@ -378,9 +385,11 @@ powershell.exe -NoProfile -Command "Invoke-ScriptAnalyzer -Path .\tests -Recurse
 
 ### CI
 
-Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) запускается на `windows-latest` для `push` в `master` и для `pull_request` в `master`, поэтому один и тот же commit в PR не запускает CI дважды. Для PR-запусков настроен `concurrency` с отменой устаревших запусков, а на job установлен `timeout-minutes: 30`. Workflow использует Windows PowerShell 5.1, проверяет синтаксис всех `.ps1` и `.psm1` через PowerShell Parser, запускает `PSScriptAnalyzer` с настройками из `PSScriptAnalyzerSettings.psd1`, проверяет кодировки и переводы строк файлов, наличие FFmpeg 9.x и запускает `tests/Run-AllTests.ps1`. Ошибки синтаксиса, статического анализа, кодировки или тестов блокируют Pull Request; статус последнего запуска отображается бейджем в начале README.
+Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) запускается на `windows-latest` для `push` в `master` и для `pull_request` в `master`, поэтому один и тот же commit в PR не запускает CI дважды. Для PR-запусков настроен `concurrency` с отменой устаревших запусков, а на job установлен `timeout-minutes: 30`. Workflow использует Windows PowerShell 5.1, проверяет синтаксис всех `.ps1` и `.psm1` через PowerShell Parser, запускает `PSScriptAnalyzer` с настройками из `PSScriptAnalyzerSettings.psd1`, устанавливает зафиксированную версию Pester, проверяет кодировки и переводы строк файлов, наличие FFmpeg 9.x и запускает `tests/Run-AllTests.ps1`. Ошибки синтаксиса, статического анализа, кодировки или тестов блокируют Pull Request; статус последнего запуска отображается бейджем в начале README.
 
 Версия `PSScriptAnalyzer` в CI зафиксирована: `1.25.0`. Если в окружении раннера нет нужной версии, workflow устанавливает её из PSGallery. Для обновления версии нужно одновременно изменить `$pinnedPssaVersion` в `.github/workflows/ci.yml` и версию в этом разделе `README.md`, после чего открыть PR и убедиться, что CI прошёл.
+
+Версия Pester в CI зафиксирована: `6.3.0`. Если в окружении раннера нет нужной версии, workflow устанавливает её из PSGallery. Для обновления версии нужно одновременно изменить `PESTER_VERSION` в `.github/workflows/ci.yml`, константу `$pinnedPesterVersion` в `tests/Run-AllTests.ps1` и версию в этом разделе `README.md`, после чего открыть PR и убедиться, что CI прошёл.
 
 Версия FFmpeg в CI зафиксирована: `9.1.0`. Если в окружении раннера нет подходящей версии, workflow устанавливает её через Chocolatey командой с `--version=9.1.0`, а затем проверяет версию. Для обновления FFmpeg нужно одновременно изменить `$pinnedFfmpegVersion` и `$pinnedFfmpegPattern` в `.github/workflows/ci.yml`, а также версию в этом разделе `README.md`, после чего открыть PR и убедиться, что CI прошёл на новой версии.
 
@@ -424,11 +433,12 @@ Workflow имеет явные минимальные права (`permissions: 
 │   ├── Get-DV.bat
 │   └── Invoke-DVBatchWrapper.ps1
 └── tests/
+    ├── ConvertHelpers.Tests.ps1
+    ├── FileEncodings.Tests.ps1
+    ├── InspectorHelpers.Tests.ps1
     ├── Run-AllTests.ps1
-    ├── Test-ConvertHelpers.ps1
-    ├── Test-FileEncodings.ps1
-    ├── Test-InspectorHelpers.ps1
-    ├── Test-SyntheticMedia.ps1
+    ├── SyntheticMedia.Tests.ps1
+    ├── TestCommon.psm1
     └── mocks/
         ├── dovi_tool/
         ├── ffmpeg/
