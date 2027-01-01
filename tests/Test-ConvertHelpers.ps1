@@ -243,6 +243,15 @@ Test-Case 'Get-DvProfileText и Assert-ModeRequirements проверяют ре�
     }
 }
 
+Test-Case 'Assert-AudioSettings отклоняет битрейт выше допустимого для AC3' {
+    Assert-AudioSettings -Audio 'Ac3' -AudioBitrate 640
+    Assert-AudioSettings -Audio 'Auto' -AudioBitrate 1536
+    Assert-AudioSettings -Audio 'Eac3' -AudioBitrate 1536
+    Assert-Throws -Message 'AC3 выше 640 кбит/с' -Pattern '768.*AC3.*640' -Body {
+        Assert-AudioSettings -Audio 'Ac3' -AudioBitrate 768
+    }
+}
+
 Test-Case 'Format-ByteSize форматирует GiB' {
     Assert-Equal '1.50 GiB' (Format-ByteSize ([int64](1.5GB))) 'размер в GiB'
 }
