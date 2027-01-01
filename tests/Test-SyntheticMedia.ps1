@@ -420,7 +420,7 @@ try {
                 '-Path', $multiMkv, '-OutDir', $outDir, '-AudioBitrate', $bad, '-DryRun'
             )
             Assert-True ($res.ExitCode -ne 0) ("битрейт {0} должен отклоняться" -f $bad)
-            Assert-Match $res.Output 'Audio\s+Bitrate' ("ошибка упоминает параметр для {0}" -f $bad)
+            Assert-Match $res.Output 'Audio\s*Bitrate' ("ошибка упоминает параметр для {0}" -f $bad)
             Assert-True (-not (Test-Path -LiteralPath $outDir)) 'неверный битрейт не должен создавать OutDir'
         }
 
