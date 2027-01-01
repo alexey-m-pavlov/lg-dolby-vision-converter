@@ -46,7 +46,8 @@
     По умолчанию включаются все аудиодорожки. Пример: -AudioTracks 1,2,5.
 
 .PARAMETER AudioBitrate
-    Битрейт для E-AC3 в кбит/с. По умолчанию 768.
+    Битрейт для перекодируемых аудиодорожек (E-AC3, AC3, AAC) в кбит/с.
+    По умолчанию 768. Допустимый диапазон 64–1536; для AC3 — не более 640.
 
 .PARAMETER VideoTag
     Тег видеопотока HEVC для Dolby Vision: dvh1 (по умолчанию) или dvhe.
@@ -164,6 +165,7 @@ param(
 
     [string[]]$AudioTracks,
 
+    [ValidateRange(64, 1536)]
     [int]$AudioBitrate = 768,
 
     [ValidateSet('dvh1', 'dvhe')]
@@ -1002,6 +1004,18 @@ function Assert-ModeRequirements {
     return $willConvert
 }
 
+# Проверка совместимости битрейта аудио с выбранным кодеком
+function Assert-AudioSettings {
+    param(
+        [string]$Audio,
+        [int]$AudioBitrate
+    )
+
+    if ($Audio -eq 'Ac3' -and $AudioBitrate -gt 640) {
+        throw ("Битрейт {0} кбит/с не поддерживается кодеком AC3: допустимо не более 640 кбит/с. Укажите -AudioBitrate от 64 до 640 или выберите -Audio Eac3." -f $AudioBitrate)
+    }
+}
+
 # Пост-проверка выходного MP4 по данным ffprobe
 function Test-OutputResult {
     param(
@@ -1565,14 +1579,14 @@ function Convert-OneFile {
                         'ac3' {
                             $ffArgs += @(
                                 ('-c:a:{0}' -f $audioPos), 'ac3',
-                                ('-b:a:{0}' -f $audioPos), '640k',
+                                ('-b:a:{0}' -f $audioPos), ("{0}k" -f $AudioBitrate),
                                 ('-ac:a:{0}' -f $audioPos), "$channels"
                             )
                         }
                         'aac' {
                             $ffArgs += @(
                                 ('-c:a:{0}' -f $audioPos), 'aac',
-                                ('-b:a:{0}' -f $audioPos), '384k',
+                                ('-b:a:{0}' -f $audioPos), ("{0}k" -f $AudioBitrate),
                                 ('-ac:a:{0}' -f $audioPos), "$channels"
                             )
                         }
@@ -1777,6 +1791,16 @@ foreach ($line in $launchLines) { Write-LogLine $line }
 if (Test-ConsoleLevel 2) {
     Write-Host 'Параметры запуска:' -ForegroundColor Cyan
     foreach ($line in $launchLines) { Write-Host $line }
+}
+
+# Проверяем допустимость битрейта для выбранного аудиокодека до начала обработки
+try {
+    Assert-AudioSettings -Audio $Audio -AudioBitrate $AudioBitrate
+} catch {
+    $audioSettingsMessage = ("Ошибка: {0}" -f $_.Exception.Message)
+    Write-LogLine $audioSettingsMessage
+    Write-Host $audioSettingsMessage -ForegroundColor Red
+    exit 1
 }
 
 # SelfCheck: диагностика окружения без обработки файлов
