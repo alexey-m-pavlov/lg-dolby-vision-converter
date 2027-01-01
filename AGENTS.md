@@ -18,13 +18,14 @@
 - `scripts/Get-DolbyVisionInfo.ps1` — read-only инспектор DV/аудио/субтитров (текст и JSON).
 - `scripts/Get-DV.bat` — drag-and-drop обёртка инспектора: несколько файлов/папок, автоматический `-Recurse` для папок, дополнительные параметры через командную строку или `DV_EXTRA_ARGS`, `DV_NO_PAUSE` для отключения паузы.
 - `scripts/Invoke-DVBatchWrapper.ps1` — общая обёртка BAT-файлов: разбор путей и параметров, поддержка спецсимволов, добавление `-Recurse` без дублирования.
-- `tests/Run-AllTests.ps1` — запуск всех тестов одной командой.
-- `tests/Test-ConvertHelpers.ps1` — тесты вспомогательных функций конвертера (место на диске, очистка `.dovi_tmp_*`, VFR, preflight и разбор версий).
-- `tests/Test-InspectorHelpers.ps1` — тесты вспомогательных функций инспектора.
-- `tests/Test-FileEncodings.ps1` — проверка кодировок и переводов строк репозитория (`.ps1`/`.psm1` — UTF-8 with BOM/CRLF, `.bat`/`.cmd` — ASCII/CRLF).
-- `.gitattributes`, `.editorconfig` — правила окончаний строк, кодировок и отступов; `LICENSE` — лицензия MIT.
-- `tests/Test-SyntheticMedia.ps1` — интеграционные тесты на синтетических медиафайлах (`ffmpeg lavfi`), создаёт и удаляет временные файлы самостоятельно.
+- `tests/Run-AllTests.ps1` — запуск всех Pester-тестов одной командой (поддерживает `-Tag Unit` для быстрых юнит-тестов без FFmpeg).
+- `tests/ConvertHelpers.Tests.ps1` — тесты вспомогательных функций конвертера (место на диске, очистка `.dovi_tmp_*`, VFR, preflight, разбор версий и логирование).
+- `tests/InspectorHelpers.Tests.ps1` — тесты вспомогательных функций инспектора.
+- `tests/FileEncodings.Tests.ps1` — проверка кодировок и переводов строк репозитория (`.ps1`/`.psm1` — UTF-8 with BOM/CRLF, `.bat`/`.cmd` — ASCII/CRLF).
+- `tests/TestCommon.psm1` — общие помощники интеграционных Pester-тестов.
+- `tests/SyntheticMedia.Tests.ps1` — интеграционные тесты на синтетических медиафайлах (`ffmpeg lavfi`), создаёт и удаляет временные файлы самостоятельно.
 - `tests/mocks/` — моки `ffprobe`, `dovi_tool` и `ffmpeg` для DV-сценариев.
+- `.gitattributes`, `.editorconfig` — правила окончаний строк, кодировок и отступов; `LICENSE` — лицензия MIT.
 - `PSScriptAnalyzerSettings.psd1` — настройки статического анализа для Windows PowerShell 5.1: проверка совместимости синтаксиса, команд и типов, а также прокомментированные исключения стилевых правил.
 - `AGENTS.md` — правила работы в репозитории.
 - `CONTRIBUTING.md` — краткий порядок участия для контрибьюторов со ссылкой на `AGENTS.md` и командами проверок.
@@ -38,6 +39,7 @@
 - PowerShell 5.1+ (совместимость с Windows PowerShell обязательна).
 - FFmpeg 9.x: нужны `ffmpeg.exe`, `ffprobe.exe` и bitstream-фильтр `dovi_rpu`; `dovi_split` не требуется, режим HDR10 fallback не реализован (Issue #12 закрыт как неактуальный).
 - `dovi_tool.exe` — для Dolby Vision Profile 7 (преобразование в Profile 8.1), а также опционально для fallback-определения профиля DV в инспекторе.
+- `Pester` `6.3.0` — тестовый фреймворк для юнит- и интеграционных тестов; устанавливается из PSGallery.
 - `PSScriptAnalyzer` `1.25.0` — только для статического анализа в CI и локальных проверок; устанавливается из PSGallery.
 - Внешние библиотеки и пакетные менеджеры в runtime не используются.
 
@@ -76,11 +78,11 @@ ffprobe -v error -show_streams -of json "output_dv.mp4"
 # Все тесты одной командой
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-AllTests.ps1
 
-# Тесты вспомогательных функций
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-ConvertHelpers.ps1
+# Только быстрые юнит-тесты без FFmpeg
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-AllTests.ps1 -Tag Unit
 
-# Интеграционные тесты на синтетических медиафайлах
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMedia.ps1
+# Отдельный тестовый файл через Pester
+powershell.exe -NoProfile -Command "Import-Module Pester -RequiredVersion 6.3.0; Invoke-Pester .\tests\SyntheticMedia.Tests.ps1 -Output Detailed"
 ```
 
 Для изменений логики конвертации обязательно проверять:
@@ -112,8 +114,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SyntheticMe
 - Для VFR-источников (`avg_frame_rate` != `r_frame_rate`) выводится предупреждение о возможном расхождении таймстемпов из-за raw HEVC и `-framerate`.
 - В репозиторий не коммитятся медиафайлы, логи, временные HEVC и секреты.
 - Комментарии в коде — на русском языке, короткие и по существу: комментируйте назначение основных функций и логических блоков. Описывайте текущую функциональность, а не историю изменений («добавлено», «исправлено», «теперь», «больше не» и т. п.).
-- `.ps1` и `.psm1` сохраняются в UTF-8 with BOM и CRLF (требование Windows PowerShell 5.1 для кириллицы); `.bat` и `.cmd` — в ASCII/CRLF. Правила заданы в `.gitattributes` и `.editorconfig`, проверяются `tests/Test-FileEncodings.ps1`.
-- CI (`.github/workflows/ci.yml`) на `windows-latest` проверяет синтаксис `.ps1` и `.psm1` через PowerShell 5.1 Parser, запускает `PSScriptAnalyzer` зафиксированной версии `1.25.0` с `PSScriptAnalyzerSettings.psd1`, проверяет кодировки файлов и запускает все тесты на `push` и `pull_request`. Workflow имеет явные права `contents: read`, а внешние actions закреплены по полному commit SHA; `.github/dependabot.yml` обновляет их еженедельно.
+- `.ps1` и `.psm1` сохраняются в UTF-8 with BOM и CRLF (требование Windows PowerShell 5.1 для кириллицы); `.bat` и `.cmd` — в ASCII/CRLF. Правила заданы в `.gitattributes` и `.editorconfig`, проверяются `tests/FileEncodings.Tests.ps1`.
+- Тесты пишутся на Pester в файлах `tests/*.Tests.ps1`, используют `Should` и теги `Unit`/`Integration`; самодельные `Test-Case`/`Assert-*` не добавляются. Версия Pester `6.3.0` фиксируется в `.github/workflows/ci.yml`, `tests/Run-AllTests.ps1` и `README.md`.
+- CI (`.github/workflows/ci.yml`) на `windows-latest` проверяет синтаксис `.ps1` и `.psm1` через PowerShell 5.1 Parser, запускает `PSScriptAnalyzer` зафиксированной версии `1.25.0` с `PSScriptAnalyzerSettings.psd1`, устанавливает Pester `6.3.0`, проверяет кодировки файлов и запускает все тесты на `push` и `pull_request`. Workflow имеет явные права `contents: read`, а внешние actions закреплены по полному commit SHA; `.github/dependabot.yml` обновляет их еженедельно.
 - Версия скриптов хранится в `$script:ScriptVersion` в `scripts/Common.psm1` и должна совпадать с тегом релиза `vX.Y.Z` (без префикса `v`) и разделом `## [X.Y.Z]` в `CHANGELOG.md`; версии следуют SemVer, заметные изменения фиксируются в `CHANGELOG.md`, релиз публикуется тегом через `.github/workflows/release.yml` по процессу из `docs/RELEASING.md`.
 
 ## 6. Коммиты и ветки

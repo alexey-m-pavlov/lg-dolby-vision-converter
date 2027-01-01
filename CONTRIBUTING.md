@@ -21,7 +21,11 @@
 
 ## Локальные проверки
 
-Проверки выполняются в Windows PowerShell 5.1+; для интеграционных тестов нужен FFmpeg 9.x в `PATH`.
+Проверки выполняются в Windows PowerShell 5.1+; тесты используют Pester `6.3.0`, для интеграционных тестов нужен FFmpeg 9.x в `PATH`. Установите Pester один раз:
+
+```powershell
+powershell.exe -NoProfile -Command "Install-Module -Name Pester -RequiredVersion 6.3.0 -Scope CurrentUser -Force -SkipPublisherCheck"
+```
 
 В WSL используйте хостовый `powershell.exe` и FFmpeg 9.x из Windows: Linux-сборка FFmpeg для тестов не подходит. Добавьте в `PATH` папку с хостовыми `ffmpeg.exe`/`ffprobe.exe` (например, `/mnt/c/Users/<user>/AppData/Local/Microsoft/WinGet/Links`) и запускайте команды из репозитория:
 
@@ -39,8 +43,11 @@ powershell.exe -NoProfile -Command "$null = [System.Management.Automation.Langua
 powershell.exe -NoProfile -Command "Invoke-ScriptAnalyzer -Path .\scripts -Recurse -Settings .\PSScriptAnalyzerSettings.psd1"
 powershell.exe -NoProfile -Command "Invoke-ScriptAnalyzer -Path .\tests -Recurse -Settings .\PSScriptAnalyzerSettings.psd1"
 
-# Кодировки и переводы строк
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FileEncodings.ps1
+# Кодировки и переводы строк (Pester)
+powershell.exe -NoProfile -Command "Import-Module Pester -RequiredVersion 6.3.0; Invoke-Pester .\tests\FileEncodings.Tests.ps1"
+
+# Только быстрые юнит-тесты
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-AllTests.ps1 -Tag Unit
 
 # Все тесты
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-AllTests.ps1
